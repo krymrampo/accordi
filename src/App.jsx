@@ -265,9 +265,54 @@ export function App() {
 
   useEffect(() => {
     if (!autoScroll) return undefined;
-    const intervalMs = Math.max(10, Math.round(28 / scrollSpeed));
-    const timer = window.setInterval(() => window.scrollBy({ top: 1, behavior: "instant" }), intervalMs);
-    return () => window.clearInterval(timer);
+    // Base interval ~52ms per pixel at 1.0x (~19.2 px/s).
+    // Repositioned scale: 0.5x (~9.6 px/s), 0.75x (~14.4 px/s), 1.0x (~19.2 px/s), 1.25x (~24 px/s), 1.5x (~28.8 px/s), 2.0x (~38.5 px/s)
+    const intervalMs = Math.max(10, Math.round(52 / scrollSpeed));
+    let isUserInteracting = false;
+    let resumeTimeout = null;
+
+    const pauseInteraction = () => {
+      isUserInteracting = true;
+      if (resumeTimeout) window.clearTimeout(resumeTimeout);
+    };
+
+    const resumeInteraction = (delay = 600) => {
+      if (resumeTimeout) window.clearTimeout(resumeTimeout);
+      resumeTimeout = window.setTimeout(() => {
+        isUserInteracting = false;
+      }, delay);
+    };
+
+    const onTouchStart = () => pauseInteraction();
+    const onTouchEnd = () => resumeInteraction(600);
+    const onWheel = () => {
+      pauseInteraction();
+      resumeInteraction(800);
+    };
+
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: true });
+
+    const timer = window.setInterval(() => {
+      if (isUserInteracting) return;
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      if (atBottom) {
+        setAutoScroll(false);
+        return;
+      }
+      window.scrollBy({ top: 1, behavior: "instant" });
+    }, intervalMs);
+
+    return () => {
+      window.clearInterval(timer);
+      if (resumeTimeout) window.clearTimeout(resumeTimeout);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
+      window.removeEventListener("wheel", onWheel);
+    };
   }, [autoScroll, scrollSpeed]);
 
   function removeSavedPageItem(pathToRemove, event) {
@@ -502,14 +547,7 @@ export function App() {
                     <ResetIcon /><span>Reimposta</span>
                   </button>
                 </div>
-                <div className="toolbar-group toolbar-font" aria-label="Dimensione testo e accordi">
-                  <span className="toolbar-label">Testo</span>
-                  <button className="toolbar-square font-control" disabled={readerFontSize <= READER_FONT_MIN} onClick={() => changeReaderFontSize(readerFontSize - 1)} aria-label="Riduci dimensione testo">A−</button>
-                  <strong className="toolbar-value font-size-value">{readerFontPercentage(readerFontSize)}%</strong>
-                  <button className="toolbar-square font-control" disabled={readerFontSize >= READER_FONT_MAX} onClick={() => changeReaderFontSize(readerFontSize + 1)} aria-label="Aumenta dimensione testo">A+</button>
-                  <button className="toolbar-action font-reset" disabled={readerFontSize === READER_FONT_DEFAULT} onClick={() => changeReaderFontSize(READER_FONT_DEFAULT)} aria-label="Reimposta dimensione testo al 100%">100%</button>
-                </div>
-                <div className="toolbar-group toolbar-main-actions">
+                <div className="toolbar-group toolbar-autoscroll" aria-label="Auto-scroll">
                   <button className={`toolbar-action${autoScroll ? " is-active" : ""}`} onClick={() => setAutoScroll((value) => !value)}>
                     <PlayIcon paused={autoScroll} /><span>{autoScroll ? "Ferma" : "Auto-scroll"}</span>
                   </button>
@@ -520,12 +558,23 @@ export function App() {
                       onChange={(e) => setScrollSpeed(Number(e.target.value))}
                       aria-label="Velocità autoscroll"
                     >
+                      <option value={0.5}>0.5x</option>
                       <option value={0.75}>0.75x</option>
                       <option value={1}>1.0x</option>
+                      <option value={1.25}>1.25x</option>
                       <option value={1.5}>1.5x</option>
                       <option value={2}>2.0x</option>
                     </select>
                   ) : null}
+                </div>
+                <div className="toolbar-group toolbar-font" aria-label="Dimensione testo e accordi">
+                  <span className="toolbar-label">Testo</span>
+                  <button className="toolbar-square font-control" disabled={readerFontSize <= READER_FONT_MIN} onClick={() => changeReaderFontSize(readerFontSize - 1)} aria-label="Riduci dimensione testo">A−</button>
+                  <strong className="toolbar-value font-size-value">{readerFontPercentage(readerFontSize)}%</strong>
+                  <button className="toolbar-square font-control" disabled={readerFontSize >= READER_FONT_MAX} onClick={() => changeReaderFontSize(readerFontSize + 1)} aria-label="Aumenta dimensione testo">A+</button>
+                  <button className="toolbar-action font-reset" disabled={readerFontSize === READER_FONT_DEFAULT} onClick={() => changeReaderFontSize(READER_FONT_DEFAULT)} aria-label="Reimposta dimensione testo al 100%">100%</button>
+                </div>
+                <div className="toolbar-group toolbar-export">
                   <button className="toolbar-action" onClick={() => window.print()} title="Stampa brano"><PrintIcon /><span>Stampa</span></button>
                   <button className="toolbar-action pdf-button" disabled={pdfState.status === "preparing"} onClick={handlePdf}>
                     <DownloadIcon /><span>{pdfState.status === "preparing" ? "Creo PDF…" : pdfState.status === "ready" ? "Salva PDF" : "PDF"}</span>
