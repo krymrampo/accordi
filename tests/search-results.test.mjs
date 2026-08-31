@@ -68,3 +68,16 @@ test("offline search returns at most ten matching saved songs", () => {
   assert.equal(searchSavedPages(saved, "hey you").length, 10);
   assert.deepEqual(searchSavedPages(saved, "missing"), []);
 });
+
+test("offline search matches saved songs by title or artist", () => {
+  const saved = [
+    { path: "/accordi/italiani/baglioni-claudio/solo-2/", title: "Solo", artist: "Claudio Baglioni" },
+    { path: "/accordi/italiani/battisti-lucio/il-mio-canto-libero/", title: "Il mio canto libero", artist: "Lucio Battisti" },
+  ];
+
+  assert.equal(searchSavedPages(saved, "baglioni").length, 1);
+  assert.equal(searchSavedPages(saved, "baglioni")[0].title, "Solo");
+  assert.equal(searchSavedPages(saved, "canto").length, 1);
+  assert.equal(searchSavedPages(saved, "canto")[0].artist, "Lucio Battisti");
+});
+

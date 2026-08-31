@@ -46,7 +46,7 @@ export function searchSavedPages(savedPages, term, limit = 10) {
   const query = normalizeText(term);
   if (!query) return [];
   return savedPages
-    .filter((item) => normalizeText(`${item.title} ${item.path}`).includes(query))
+    .filter((item) => normalizeText(`${item.title} ${item.artist || ""} ${item.path}`).includes(query))
     .slice(0, limit);
 }
 

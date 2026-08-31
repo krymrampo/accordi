@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChordSheet } from "./ChordSheet.jsx";
 import {
   BookmarkIcon,
@@ -88,6 +88,250 @@ function SongSavedLibrary({ currentPath, items, onNavigate }) {
         <p className="song-saved-empty">I brani aperti compariranno qui.</p>
       )}
     </aside>
+  );
+}
+
+function LiveSearchForm({
+  variant = "home",
+  query,
+  setQuery,
+  savedPages,
+  onNavigate,
+  onSearch,
+  isSearching = false,
+  autoFocus = false,
+  placeholder,
+}) {
+  const [isFocused, setIsFocused] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [remoteResults, setRemoteResults] = useState([]);
+  const [isRemoteSearching, setIsRemoteSearching] = useState(false);
+  const searchCacheRef = useRef(new Map());
+  const formRef = useRef(null);
+
+  const trimmedQuery = query.trim();
+  const hasMinChars = trimmedQuery.length >= 2;
+
+  const localMatches = useMemo(() => {
+    if (!hasMinChars) return [];
+    return searchSavedPages(savedPages, trimmedQuery, 5);
+  }, [savedPages, trimmedQuery, hasMinChars]);
+
+  useEffect(() => {
+    if (!hasMinChars) {
+      setRemoteResults([]);
+      setIsRemoteSearching(false);
+      setHighlightedIndex(-1);
+      return undefined;
+    }
+
+    const cacheKey = trimmedQuery.toLowerCase();
+    if (searchCacheRef.current.has(cacheKey)) {
+      setRemoteResults(searchCacheRef.current.get(cacheKey));
+      setIsRemoteSearching(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setIsRemoteSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const requestUrl = `/api/page?path=${encodeURIComponent(`/?s=${encodeURIComponent(trimmedQuery)}`)}`;
+        const response = await fetch(requestUrl, { signal: controller.signal });
+        if (!response.ok) throw new Error("Search failed");
+        const { html } = await response.json();
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const results = extractSearchResults(doc, trimmedQuery, 8);
+        searchCacheRef.current.set(cacheKey, results);
+        setRemoteResults(results);
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setRemoteResults([]);
+        }
+      } finally {
+        setIsRemoteSearching(false);
+      }
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedQuery, hasMinChars]);
+
+  const uniqueRemoteResults = useMemo(() => {
+    const localPaths = new Set(localMatches.map((m) => m.path));
+    return remoteResults.filter((m) => !localPaths.has(m.path));
+  }, [localMatches, remoteResults]);
+
+  const combinedItems = useMemo(() => [
+    ...localMatches.map((item) => ({ ...item, isSaved: true })),
+    ...uniqueRemoteResults.map((item) => ({ ...item, isSaved: false })),
+  ], [localMatches, uniqueRemoteResults]);
+
+  const isDropdownVisible = isFocused && hasMinChars;
+
+  function handleSubmit(event) {
+    if (event) event.preventDefault();
+    if (!trimmedQuery) return;
+    setIsFocused(false);
+    onSearch(trimmedQuery);
+  }
+
+  function handleKeyDown(event) {
+    if (!isDropdownVisible || combinedItems.length === 0) {
+      if (event.key === "Escape") setIsFocused(false);
+      return;
+    }
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlightedIndex((prev) => (prev < combinedItems.length - 1 ? prev + 1 : 0));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : combinedItems.length - 1));
+    } else if (event.key === "Enter") {
+      if (highlightedIndex >= 0 && highlightedIndex < combinedItems.length) {
+        event.preventDefault();
+        const selected = combinedItems[highlightedIndex];
+        setIsFocused(false);
+        onNavigate(selected.path);
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setIsFocused(false);
+    }
+  }
+
+  function handleSelect(path) {
+    setIsFocused(false);
+    onNavigate(path);
+  }
+
+  const isHome = variant === "home";
+
+  return (
+    <form
+      ref={formRef}
+      className={isHome ? "home-search" : "search"}
+      onSubmit={handleSubmit}
+      role="search"
+    >
+      <input
+        autoFocus={autoFocus}
+        type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={isDropdownVisible}
+        aria-controls={isDropdownVisible ? `live-search-${variant}` : undefined}
+        aria-label={isHome ? "Cerca un brano o un artista" : "Cerca una canzone o un artista"}
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setHighlightedIndex(-1);
+        }}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setIsFocused(false)}
+        onKeyDown={handleKeyDown}
+        placeholder={placeholder}
+      />
+      <button
+        type="submit"
+        disabled={isSearching}
+        aria-label={isSearching ? "Ricerca in corso" : "Cerca"}
+      >
+        <SearchIcon />
+        {isHome ? <span>Cerca</span> : null}
+      </button>
+
+      {isDropdownVisible ? (
+        <div
+          id={`live-search-${variant}`}
+          className="live-search-dropdown"
+          role="listbox"
+        >
+          {combinedItems.length > 0 ? (
+            <div className="live-search-list">
+              {localMatches.length > 0 ? (
+                <div className="live-search-group">
+                  <div className="live-search-heading">Brani salvati</div>
+                  {localMatches.map((item) => {
+                    const idx = combinedItems.findIndex((r) => r.path === item.path);
+                    const isSelected = idx === highlightedIndex;
+                    return (
+                      <button
+                        type="button"
+                        key={item.path}
+                        className={`live-search-item is-saved${isSelected ? " is-selected" : ""}`}
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setHighlightedIndex(idx)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleSelect(item.path)}
+                      >
+                        <div className="live-search-item-main">
+                          <span className="live-search-item-title">{item.title}</span>
+                          {item.artist ? <span className="live-search-item-artist">{item.artist}</span> : null}
+                        </div>
+                        <span className="live-saved-badge">
+                          <BookmarkIcon /> Salvato
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {uniqueRemoteResults.length > 0 ? (
+                <div className="live-search-group">
+                  <div className="live-search-heading">Risultati online</div>
+                  {uniqueRemoteResults.map((item) => {
+                    const idx = combinedItems.findIndex((r) => r.path === item.path);
+                    const isSelected = idx === highlightedIndex;
+                    return (
+                      <button
+                        type="button"
+                        key={item.path}
+                        className={`live-search-item${isSelected ? " is-selected" : ""}`}
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setHighlightedIndex(idx)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleSelect(item.path)}
+                      >
+                        <div className="live-search-item-main">
+                          <span className="live-search-item-title">{item.title}</span>
+                          {item.artist ? <span className="live-search-item-artist">{item.artist}</span> : null}
+                        </div>
+                        <span className="live-search-item-arrow" aria-hidden="true">→</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isRemoteSearching ? (
+            <div className="live-search-status">
+              <span className="live-search-spinner" aria-hidden="true" /> Ricerca suggerimenti in corso…
+            </div>
+          ) : combinedItems.length === 0 ? (
+            <div className="live-search-status">Nessun brano trovato per “{trimmedQuery}”</div>
+          ) : null}
+
+          <button
+            type="button"
+            className="live-search-all"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => handleSubmit()}
+          >
+            <span>Vedi tutti i risultati per “{trimmedQuery}”</span>
+            <span className="live-search-all-key">Invio ↵</span>
+          </button>
+        </div>
+      ) : null}
+    </form>
   );
 }
 
@@ -340,11 +584,11 @@ export function App() {
     navigate(link.getAttribute("href"));
   }
 
-  function handleSearch(event) {
-    event.preventDefault();
-    if (!query.trim()) return;
+  function handleSearch(term) {
+    const rawTerm = typeof term === "string" ? term : query;
+    if (!rawTerm.trim()) return;
     setRequestVersion((value) => value + 1);
-    navigate(`/?s=${encodeURIComponent(query.trim())}`);
+    navigate(`/?s=${encodeURIComponent(rawTerm.trim())}`);
   }
 
   function changeTranspose(nextValue) {
@@ -411,12 +655,16 @@ export function App() {
           </button>
           <div className="header-actions">
             {!isHome ? (
-              <form className="search" onSubmit={handleSearch}>
-                <input aria-label="Cerca una canzone o un artista" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Cerca una canzone o un artista…" />
-                <button type="submit" disabled={page.status === "searching"} aria-label={page.status === "searching" ? "Ricerca in corso" : "Cerca"}>
-                  <SearchIcon />
-                </button>
-              </form>
+              <LiveSearchForm
+                variant="header"
+                query={query}
+                setQuery={setQuery}
+                savedPages={savedPages}
+                onNavigate={navigate}
+                onSearch={handleSearch}
+                isSearching={page.status === "searching"}
+                placeholder="Cerca una canzone o un artista…"
+              />
             ) : null}
             <button
               className="theme-toggle-btn"
@@ -435,18 +683,17 @@ export function App() {
           <section className="home-search-section" aria-labelledby="home-search-title">
             <p className="eyebrow">Il tuo canzoniere</p>
             <h1 id="home-search-title">Cerca un brano o un artista</h1>
-            <form className="home-search" onSubmit={handleSearch}>
-              <input
-                autoFocus
-                aria-label="Cerca un brano o un artista"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Titolo del brano o nome dell’artista…"
-              />
-              <button type="submit" aria-label="Cerca">
-                <SearchIcon /><span>Cerca</span>
-              </button>
-            </form>
+            <LiveSearchForm
+              variant="home"
+              autoFocus
+              query={query}
+              setQuery={setQuery}
+              savedPages={savedPages}
+              onNavigate={navigate}
+              onSearch={handleSearch}
+              isSearching={page.status === "searching"}
+              placeholder="Titolo del brano o nome dell’artista…"
+            />
           </section>
 
           <section className="saved-library" aria-labelledby="saved-library-title">
