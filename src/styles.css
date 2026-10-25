@@ -14,6 +14,7 @@
   --header: #fbfaf7;
   --header-soft: #f4f1eb;
   --toolbar-zone: rgba(184, 117, 37, .035);
+  --toolbar-surface: #fcf9f3;
   --library-zone: rgba(116, 113, 107, .045);
   --success: #33815a;
   --danger: #9a3531;
@@ -35,6 +36,7 @@
   --header: #0d0e10;
   --header-soft: #1a1b20;
   --toolbar-zone: rgba(224, 169, 109, .055);
+  --toolbar-surface: #262420;
   --library-zone: rgba(255, 255, 255, .025);
   --success: #4eb683;
   --danger: #e05d58;
@@ -113,7 +115,7 @@ a:focus-visible,
 .skip-link:focus { transform: translateY(0); }
 
 .site-header {
-  background: rgba(251, 250, 247, .94);
+  background: var(--header);
   border-bottom: 1px solid var(--line);
   color: var(--ink);
   position: sticky;
@@ -121,7 +123,7 @@ a:focus-visible,
   z-index: 20;
 }
 
-[data-theme="dark"] .site-header { background: rgba(13, 14, 16, .94); }
+[data-theme="dark"] .site-header { background: var(--header); }
 
 .header-main {
   align-items: center;
@@ -195,7 +197,7 @@ a:focus-visible,
 
 
 .search input {
-  background: rgba(255, 255, 255, .42);
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--ink);
@@ -208,7 +210,7 @@ a:focus-visible,
 .search input::placeholder { color: var(--muted); }
 .search input:focus { background: var(--panel); border-color: #b9b2a7; }
 
-.search button {
+.search > button[type="submit"] {
   align-items: center;
   background: transparent;
   border: 0;
@@ -223,8 +225,8 @@ a:focus-visible,
   width: 40px;
 }
 
-.search button:hover { color: var(--accent-dark); }
-.search button:disabled { color: #777; cursor: wait; }
+.search > button[type="submit"]:hover { color: var(--accent-dark); }
+.search > button[type="submit"]:disabled { color: #777; cursor: wait; }
 
 .home-layout {
   margin: 0 auto;
@@ -288,7 +290,7 @@ a:focus-visible,
 
 .home-search input::placeholder { color: #8d8981; }
 
-.home-search button {
+.home-search > button[type="submit"] {
   align-items: center;
   background: transparent;
   border: 0;
@@ -303,7 +305,7 @@ a:focus-visible,
   padding: 0 22px;
 }
 
-.home-search button:hover { background: var(--toolbar-zone); color: var(--accent-dark); }
+.home-search > button[type="submit"]:hover { background: var(--toolbar-zone); color: var(--accent-dark); }
 
 /* Live Search Dropdown */
 .live-search-dropdown {
@@ -768,9 +770,9 @@ a:focus-visible,
 
 .music-toolbar {
   align-items: center;
-  background: var(--toolbar-zone);
+  background: var(--toolbar-surface);
   border: 0;
-  border-bottom: 1px solid rgba(229, 225, 217, .72);
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   display: flex;
   flex-wrap: wrap;
@@ -831,7 +833,7 @@ a:focus-visible,
 }
 
 .toolbar-speed-select {
-  background: var(--bg);
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--ink);
@@ -843,6 +845,12 @@ a:focus-visible,
   min-height: 38px;
   padding: 0 8px;
   transition: border-color .15s ease, background-color .15s ease;
+}
+
+.toolbar-speed-select option,
+.saved-library-controls select option {
+  background: var(--panel);
+  color: var(--ink);
 }
 
 .toolbar-speed-select:hover,
@@ -1202,12 +1210,47 @@ a:focus-visible,
 
 .loading,
 .error {
+  align-items: center;
   color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  justify-content: center;
   padding: 72px 0;
   text-align: center;
 }
 
+.loading-spinner {
+  animation: liveSpin 0.75s linear infinite;
+  border: 2.5px solid rgba(184, 117, 37, .2);
+  border-radius: 50%;
+  border-top-color: var(--accent);
+  display: inline-block;
+  height: 26px;
+  width: 26px;
+}
+
 .error { color: var(--danger); }
+.error p { margin: 0; }
+
+.retry-btn {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 6px;
+  padding: 8px 18px;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.retry-btn:hover {
+  background: var(--toolbar-zone);
+  border-color: var(--accent);
+  color: var(--accent-dark);
+}
 
 @media (max-width: 1120px) {
   .header-main { padding-inline: 24px; }
@@ -1244,7 +1287,7 @@ a:focus-visible,
   .home-search-section h1 { font-size: clamp(38px, 11vw, 52px); }
   .home-search { margin-top: 28px; }
   .home-search input { font-size: 16px; min-height: 62px; padding-inline: 4px 16px; }
-  .home-search button { min-height: 50px; padding-inline: 16px; }
+  .home-search > button[type="submit"] { min-height: 50px; padding-inline: 16px; }
   .saved-library { margin-top: 62px; }
   .saved-library-controls { display: grid; grid-template-columns: 1fr; }
   .layout { min-height: calc(100dvh - 111px); }
@@ -1268,7 +1311,7 @@ a:focus-visible,
     padding: 8px 16px;
     position: sticky;
     scrollbar-width: none;
-    top: 123px;
+    top: var(--header-height, 124px);
     z-index: 12;
   }
   .music-toolbar::-webkit-scrollbar { display: none; }
@@ -1314,8 +1357,8 @@ a:focus-visible,
   .home-layout { padding-inline: 14px; }
   .home-search-section h1 { font-size: 37px; }
   .home-search input { padding-inline: 2px 12px; }
-  .home-search button { padding-inline: 12px; }
-  .home-search button span { display: none; }
+  .home-search > button[type="submit"] { padding-inline: 12px; }
+  .home-search > button[type="submit"] span { display: none; }
   .saved-library-heading { align-items: flex-end; }
   .reader-panel { padding-inline: 14px; }
   .music-toolbar { margin-inline: -14px; padding-inline: 14px; }
@@ -1332,12 +1375,30 @@ a:focus-visible,
 
 @media print {
   @page { margin: 12mm; }
-  html, body, .app-shell { background: #fff; }
+  html, body, .app-shell, .reader-panel {
+    background: #fff !important;
+    color: #000 !important;
+    color-scheme: light !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
   .site-header, .reader-meta, .music-toolbar, .pdf-status, .chord-scroll-hint, .skip-link, .song-saved-library { display: none !important; }
   .layout { display: block; margin: 0; max-width: none; padding: 0; }
   .reader-panel { border: 0; border-radius: 0; box-shadow: none; padding: 0; }
-  .chord-sheet { background: #fff; break-inside: avoid; }
+  .chord-sheet { background: #fff; break-inside: auto; overflow: visible; }
   .chord-sheet-scroll { overflow: visible; }
-  .chord-sheet-content { font-size: 10pt; padding: 14px; }
-  .source-content h1, .source-content h2 { color: #000; }
+  .chord-sheet-content { font-size: 10pt; padding: 14px; width: auto; }
+  .music-row { break-inside: avoid; }
+  .music-pair-row, .music-pair-track, .music-progression { max-width: 100%; width: auto; }
+  .music-pair-track, .music-progression { flex-wrap: wrap; }
+  .music-segment { max-width: 100%; }
+  .music-raw, .music-text { width: auto; }
+  .music-raw, .music-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+  .song-heading h1, .song-heading p, .source-content h1, .source-content h2, .music-lyric, .music-text, .music-raw { color: #000 !important; }
+  .music-chord { color: #8d5619 !important; }
 }
+
+.reader-cache-status { align-items: center; background: var(--panel-soft); border-left: 2px solid var(--accent); color: var(--muted); display: flex; flex-wrap: wrap; font-size: 13px; gap: 8px 16px; margin: 0 0 20px; padding: 10px 12px; }
+.reader-cache-status p { margin: 0; }
+.reader-cache-status button { background: transparent; border: 1px solid var(--line); color: var(--accent-dark); min-height: 44px; padding: 8px 12px; }
+@media print { .reader-cache-status { display: none !important; } }

@@ -19,24 +19,38 @@ self.addEventListener("activate", (event) => {
   const current = new Set([SHELL_CACHE, PAGE_CACHE]);
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => !current.has(key)).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => (
+        /^(accordi-shell-|accordi-pages-)/.test(key) && !current.has(key)
+      )).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
 
 async function networkFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
+  const cache = await caches.open(cacheName).catch(() => null);
+  let response;
   try {
-    const response = await fetch(request);
+    // The reader displays saved songs immediately; keep this single request alive
+    // for background revalidation, even when the origin takes longer than 3.5s.
+    response = await fetch(request);
     const contentType = response.headers.get("content-type") || "";
-    if (!response.ok || !contentType.includes("application/json")) throw new Error("Risposta API non valida");
-    await cache.put(request, response.clone()).catch(() => undefined);
-    return response;
-  } catch {
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    throw new Error("Risorsa non disponibile offline");
+    if (response.ok && contentType.includes("application/json")) {
+      const data = await response.clone().json();
+      if (typeof data.html === "string") {
+        await cache?.put(request, response.clone()).catch(() => undefined);
+        return response;
+      }
+    }
+  } catch {}
+  const cached = await cache?.match(request).catch(() => null);
+  if (cached) {
+    const headers = new Headers(cached.headers);
+    headers.set("X-Accordi-Cache", "saved");
+    return new Response(cached.body, { status: cached.status, headers });
   }
+  return response || new Response(JSON.stringify({ error: "Risorsa non disponibile offline" }), {
+    status: 503, headers: { "content-type": "application/json; charset=utf-8" },
+  });
 }
 
 async function cacheFirst(request, cacheName) {

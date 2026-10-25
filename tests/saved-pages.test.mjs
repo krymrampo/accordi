@@ -51,3 +51,17 @@ test("keeps preferences when a saved song is reopened and supports removal", () 
   assert.equal(remembered[0].fontSize, 20);
   assert.deepEqual(removeSavedPage(storage, "/accordi/uno/"), []);
 });
+
+test("ignores corrupt entries and duplicate paths without losing valid songs", () => {
+  const storage = memoryStorage([
+    { path: "/accordi/uno/", title: "Uno", artist: "Artista", transpose: 2 },
+    null, {}, { path: "https://example.com/accordi/x/", title: "Esterno" },
+    { path: "/accordi/due/", title: 42 },
+    { path: "/accordi/uno/", title: "Duplicato" },
+    { path: "/accordi/tre/", title: "Tre", artist: {} },
+  ]);
+  const pages = readSavedPages(storage);
+  assert.deepEqual(pages.map(({ path }) => path), ["/accordi/uno/", "/accordi/tre/"]);
+  assert.equal(pages[1].artist, "");
+  assert.doesNotThrow(() => pages.sort((a, b) => a.title.localeCompare(b.title)));
+});

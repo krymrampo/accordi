@@ -30,6 +30,7 @@ export default async function handler(request, response) {
         "Accept-Language": "it-IT,it;q=0.9,en;q=0.7",
         "User-Agent": "Mozilla/5.0 (compatible; AccordiCleanReader/1.0; +https://github.com/krymrampo/accordi)",
       },
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!upstream.ok) throw new Error(`Origine ha risposto ${upstream.status}`);

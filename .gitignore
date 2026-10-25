@@ -5,3 +5,4 @@ dist
 .DS_Store
 AGENTS.md
 design-qa.md
+test-results/

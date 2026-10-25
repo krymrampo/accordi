@@ -24,7 +24,21 @@ export function normalizeSavedPage(item) {
 export function readSavedPages(storage) {
   try {
     const saved = JSON.parse(storage?.getItem(SAVED_PAGES_KEY) || "[]");
-    return Array.isArray(saved) ? saved.map(normalizeSavedPage) : [];
+    if (!Array.isArray(saved)) return [];
+    const seen = new Set();
+    return saved.filter((item) => {
+      if (!item || typeof item.path !== "string" || !item.path.startsWith("/accordi/")
+        || typeof item.title !== "string" || !item.title.trim() || seen.has(item.path)) return false;
+      try {
+        const url = new URL(item.path, "https://reader.local");
+        if (url.origin !== "https://reader.local" || !url.pathname.startsWith("/accordi/")) return false;
+      } catch { return false; }
+      seen.add(item.path);
+      return true;
+    }).slice(0, 250).map((item) => normalizeSavedPage({
+      ...item,
+      ...(typeof item.artist === "string" || item.artist === undefined ? {} : { artist: "" }),
+    }));
   } catch {
     return [];
   }

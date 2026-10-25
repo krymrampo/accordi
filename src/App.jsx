@@ -30,9 +30,9 @@ import {
   updateSavedPagePreferences,
 } from "./savedPages.js";
 import { extractSearchResults, getSearchTerm, searchSavedPages } from "./searchResults.js";
+import { fetchPage, readCachedPage } from "./pageCache.js";
 
 
-const PAGE_CACHE = "accordi-pages-v1";
 const EMPTY_PDF_STATE = { status: "idle", file: null, path: "", transpose: 0, message: "", error: "" };
 
 function normalizePath(value) {
@@ -106,8 +106,16 @@ function LiveSearchForm({
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [remoteResults, setRemoteResults] = useState([]);
   const [isRemoteSearching, setIsRemoteSearching] = useState(false);
+  const [remoteError, setRemoteError] = useState(false);
   const searchCacheRef = useRef(new Map());
   const formRef = useRef(null);
+  const blurTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+    };
+  }, []);
 
   const trimmedQuery = query.trim();
   const hasMinChars = trimmedQuery.length >= 2;
@@ -118,10 +126,11 @@ function LiveSearchForm({
   }, [savedPages, trimmedQuery, hasMinChars]);
 
   useEffect(() => {
-    if (!hasMinChars) {
-      setRemoteResults([]);
+    setRemoteResults([]);
+    setRemoteError(false);
+    setHighlightedIndex(-1);
+    if (!hasMinChars || !isFocused) {
       setIsRemoteSearching(false);
-      setHighlightedIndex(-1);
       return undefined;
     }
 
@@ -140,16 +149,23 @@ function LiveSearchForm({
         const response = await fetch(requestUrl, { signal: controller.signal });
         if (!response.ok) throw new Error("Search failed");
         const { html } = await response.json();
+        if (controller.signal.aborted) return;
+        if (typeof html !== "string") throw new Error("Invalid search response");
         const doc = new DOMParser().parseFromString(html, "text/html");
         const results = extractSearchResults(doc, trimmedQuery, 8);
+        if (searchCacheRef.current.size > 50) {
+          const oldest = searchCacheRef.current.keys().next().value;
+          searchCacheRef.current.delete(oldest);
+        }
         searchCacheRef.current.set(cacheKey, results);
         setRemoteResults(results);
       } catch (error) {
-        if (error.name !== "AbortError") {
+        if (!controller.signal.aborted) {
           setRemoteResults([]);
+          setRemoteError(true);
         }
       } finally {
-        setIsRemoteSearching(false);
+        if (!controller.signal.aborted) setIsRemoteSearching(false);
       }
     }, 200);
 
@@ -157,7 +173,7 @@ function LiveSearchForm({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [trimmedQuery, hasMinChars]);
+  }, [trimmedQuery, hasMinChars, isFocused]);
 
   const uniqueRemoteResults = useMemo(() => {
     const localPaths = new Set(localMatches.map((m) => m.path));
@@ -170,6 +186,13 @@ function LiveSearchForm({
   ], [localMatches, uniqueRemoteResults]);
 
   const isDropdownVisible = isFocused && hasMinChars;
+
+  useEffect(() => {
+    if (isDropdownVisible && highlightedIndex >= 0) {
+      formRef.current?.querySelector(`[id="live-search-${variant}-option-${highlightedIndex}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, isDropdownVisible, variant]);
 
   function handleSubmit(event) {
     if (event) event.preventDefault();
@@ -204,8 +227,20 @@ function LiveSearchForm({
   }
 
   function handleSelect(path) {
+    if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
     setIsFocused(false);
     onNavigate(path);
+  }
+
+  function handleFocus() {
+    if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+    setIsFocused(true);
+  }
+
+  function handleBlur() {
+    blurTimeoutRef.current = setTimeout(() => {
+      setIsFocused(false);
+    }, 180);
   }
 
   const isHome = variant === "home";
@@ -224,14 +259,16 @@ function LiveSearchForm({
         aria-autocomplete="list"
         aria-expanded={isDropdownVisible}
         aria-controls={isDropdownVisible ? `live-search-${variant}` : undefined}
+        aria-activedescendant={isDropdownVisible && combinedItems[highlightedIndex]
+          ? `live-search-${variant}-option-${highlightedIndex}` : undefined}
         aria-label={isHome ? "Cerca un brano o un artista" : "Cerca una canzone o un artista"}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
           setHighlightedIndex(-1);
         }}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
       />
@@ -245,15 +282,10 @@ function LiveSearchForm({
       </button>
 
       {isDropdownVisible ? (
-        <div
-          id={`live-search-${variant}`}
-          className="live-search-dropdown"
-          role="listbox"
-        >
-          {combinedItems.length > 0 ? (
-            <div className="live-search-list">
+        <div className="live-search-dropdown">
+            <div className="live-search-list" id={`live-search-${variant}`} role="listbox" aria-label="Suggerimenti brani">
               {localMatches.length > 0 ? (
-                <div className="live-search-group">
+                <div className="live-search-group" role="group" aria-label="Brani salvati">
                   <div className="live-search-heading">Brani salvati</div>
                   {localMatches.map((item) => {
                     const idx = combinedItems.findIndex((r) => r.path === item.path);
@@ -264,9 +296,15 @@ function LiveSearchForm({
                         key={item.path}
                         className={`live-search-item is-saved${isSelected ? " is-selected" : ""}`}
                         role="option"
+                        id={`live-search-${variant}-option-${idx}`}
+                        tabIndex={-1}
                         aria-selected={isSelected}
                         onMouseEnter={() => setHighlightedIndex(idx)}
                         onMouseDown={(e) => e.preventDefault()}
+                        onTouchEnd={(e) => {
+                          e.preventDefault();
+                          handleSelect(item.path);
+                        }}
                         onClick={() => handleSelect(item.path)}
                       >
                         <div className="live-search-item-main">
@@ -283,7 +321,7 @@ function LiveSearchForm({
               ) : null}
 
               {uniqueRemoteResults.length > 0 ? (
-                <div className="live-search-group">
+                <div className="live-search-group" role="group" aria-label="Risultati online">
                   <div className="live-search-heading">Risultati online</div>
                   {uniqueRemoteResults.map((item) => {
                     const idx = combinedItems.findIndex((r) => r.path === item.path);
@@ -294,9 +332,15 @@ function LiveSearchForm({
                         key={item.path}
                         className={`live-search-item${isSelected ? " is-selected" : ""}`}
                         role="option"
+                        id={`live-search-${variant}-option-${idx}`}
+                        tabIndex={-1}
                         aria-selected={isSelected}
                         onMouseEnter={() => setHighlightedIndex(idx)}
                         onMouseDown={(e) => e.preventDefault()}
+                        onTouchEnd={(e) => {
+                          e.preventDefault();
+                          handleSelect(item.path);
+                        }}
                         onClick={() => handleSelect(item.path)}
                       >
                         <div className="live-search-item-main">
@@ -310,14 +354,14 @@ function LiveSearchForm({
                 </div>
               ) : null}
             </div>
-          ) : null}
-
           {isRemoteSearching ? (
-            <div className="live-search-status">
+            <div className="live-search-status" role="status">
               <span className="live-search-spinner" aria-hidden="true" /> Ricerca suggerimenti in corso…
             </div>
+          ) : remoteError ? (
+            <div className="live-search-status" role="status">Suggerimenti online non disponibili. Puoi cercare tra i brani salvati o riprovare con Cerca.</div>
           ) : combinedItems.length === 0 ? (
-            <div className="live-search-status">Nessun brano trovato per “{trimmedQuery}”</div>
+            <div className="live-search-status" role="status">Nessun brano trovato per “{trimmedQuery}”</div>
           ) : null}
 
           <button
@@ -352,11 +396,13 @@ export function App() {
   const [pdfState, setPdfState] = useState(EMPTY_PDF_STATE);
   const [readerFontSize, setReaderFontSize] = useState(READER_FONT_DEFAULT);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const headerRef = useRef(null);
   const [theme, setTheme] = useState(() => {
     try {
       const saved = window.localStorage.getItem("accordi-clean:theme");
       if (saved === "dark" || saved === "light") return saved;
     } catch {}
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) return "dark";
     return "light";
   });
 
@@ -364,7 +410,21 @@ export function App() {
   const isHome = path === "/";
 
   useEffect(() => {
+    const updateHeight = () => {
+      document.documentElement.style.setProperty("--header-height", `${headerRef.current?.getBoundingClientRect().height || 0}px`);
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(headerRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    const meta = document.getElementById("theme-color-meta") || document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", theme === "dark" ? "#121316" : "#fbfaf7");
+    }
     try {
       window.localStorage.setItem("accordi-clean:theme", theme);
     } catch {}
@@ -376,6 +436,7 @@ export function App() {
 
   function navigate(nextPath) {
     const cleanPath = normalizePath(nextPath);
+    setAutoScroll(false);
     window.history.pushState({}, "", cleanPath);
     setPath(cleanPath);
     setPdfState(EMPTY_PDF_STATE);
@@ -408,110 +469,151 @@ export function App() {
   useEffect(() => {
     if (!isChordPage || page.status !== "ready") return undefined;
     let lock = null;
-    let released = false;
+    let disposed = false;
+    let pending = false;
 
     async function obtainWakeLock() {
+      if (disposed || pending || document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      if (!navigator.wakeLock?.request) return;
+      pending = true;
       try {
-        if ("wakeLock" in navigator && typeof navigator.wakeLock.request === "function") {
-          lock = await navigator.wakeLock.request("screen");
-          if (!released) {
-            setWakeLockActive(true);
-            lock.addEventListener("release", () => setWakeLockActive(false));
-          }
+        const acquired = await navigator.wakeLock.request("screen");
+        if (disposed || document.visibilityState !== "visible") {
+          await acquired.release();
+          return;
         }
+        lock = acquired;
+        setWakeLockActive(true);
+        acquired.addEventListener("release", () => {
+          if (lock === acquired) {
+            lock = null;
+            if (!disposed) setWakeLockActive(false);
+          }
+        });
       } catch {
-        setWakeLockActive(false);
+        if (!disposed) setWakeLockActive(false);
+      } finally {
+        pending = false;
       }
     }
 
     obtainWakeLock();
-
+    document.addEventListener("visibilitychange", obtainWakeLock);
+    window.addEventListener("focus", obtainWakeLock);
     return () => {
-      released = true;
-      if (lock && typeof lock.release === "function") {
-        lock.release().catch(() => {});
-      }
+      disposed = true;
+      document.removeEventListener("visibilitychange", obtainWakeLock);
+      window.removeEventListener("focus", obtainWakeLock);
+      lock?.release().catch(() => {});
       setWakeLockActive(false);
     };
-  }, [isChordPage, page.status]);
+  }, [isChordPage, page.status, path]);
 
   useEffect(() => {
     const controller = new AbortController();
+    const { signal } = controller;
     const searchTerm = getSearchTerm(path);
-    const savedPage = readSavedPages(window.localStorage).find((item) => item.path === path);
+    const saved = readSavedPages(window.localStorage);
+    const savedPage = saved.find((item) => item.path === path);
     setTranspose(savedPage?.transpose ?? 0);
     setReaderFontSize(savedPage?.fontSize ?? READER_FONT_DEFAULT);
     setPdfState(EMPTY_PDF_STATE);
+    setAutoScroll(false);
 
     if (path === "/") {
       document.title = "Accordi dal Krym · Cerca un brano";
-      setSavedPages(readSavedPages(window.localStorage));
+      setSavedPages(saved);
       setPage({ status: "home", html: "", title: "" });
       return () => controller.abort();
     }
 
     setPage({ status: searchTerm ? "searching" : "loading", html: "", title: "" });
-    const localMatches = searchSavedPages(readSavedPages(window.localStorage), searchTerm);
-
+    const localMatches = searchSavedPages(saved, searchTerm);
     if (!navigator.onLine && searchTerm) {
+      document.title = `Risultati salvati per “${searchTerm}” · Accordi dal Krym`;
       setPage({ status: "local-search", html: "", title: `Risultati salvati per “${searchTerm}”`, matches: localMatches });
       return () => controller.abort();
     }
 
     const requestUrl = `/api/page?path=${encodeURIComponent(path)}`;
-    fetch(requestUrl, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Pagina non disponibile");
-        if ("caches" in window) {
-          try {
-            const cache = await caches.open(PAGE_CACHE);
-            await cache.put(requestUrl, response.clone());
-          } catch {
-            // Il contenuto online resta consultabile anche se il dispositivo rifiuta la cache.
+    let cachedHtml = null;
+
+    function showSong(html, source, refreshing = false) {
+      const song = parseSongPage(html, path);
+      if (signal.aborted) return;
+      document.title = `${song.title} · Accordi dal Krym`;
+      setPage({ status: "ready", song, title: song.title, source, refreshing });
+      setSavedPages(rememberSavedPage(window.localStorage, path, song.title, song.artist));
+    }
+
+    async function loadPage() {
+      try {
+        if (isChordPage) {
+          const cached = await readCachedPage(requestUrl);
+          if (signal.aborted) return;
+          if (cached) {
+            cachedHtml = cached.html;
+            showSong(cached.html, "saved", true);
           }
         }
-        return response.json();
-      })
-      .then(({ html }) => {
+        const { html, fromCache } = await fetchPage(requestUrl, signal);
+        if (signal.aborted) return;
         if (searchTerm) {
           const doc = new DOMParser().parseFromString(html, "text/html");
           const matches = extractSearchResults(doc, searchTerm);
           const title = `Risultati per “${searchTerm}”`;
           document.title = `${title} · Accordi dal Krym`;
           setPage({ status: "search-results", html: "", title, matches });
+        } else if (cachedHtml !== null) {
+          const pendingSong = !fromCache && html !== cachedHtml ? parseSongPage(html, path) : null;
+          setPage((current) => ({
+            ...current,
+            source: fromCache || pendingSong ? "saved" : "network",
+            refreshing: false,
+            pendingSong,
+          }));
+        } else {
+          showSong(html, fromCache ? "saved" : "network");
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (cachedHtml !== null) {
+          setPage((current) => ({ ...current, source: "saved", refreshing: false }));
           return;
         }
-        const song = parseSongPage(html, path);
-        document.title = `${song.title} · Accordi dal Krym`;
-        setPage({ status: "ready", song, title: song.title });
-        setSavedPages(rememberSavedPage(window.localStorage, path, song.title, song.artist));
-      })
-      .catch((error) => {
-        if (error.name === "AbortError") return;
         if (searchTerm) {
           if (localMatches.length) {
+            const title = `Risultati salvati per “${searchTerm}”`;
+            document.title = `${title} · Accordi dal Krym`;
             setPage({
-              status: "local-search",
-              html: "",
-              title: `Risultati salvati per “${searchTerm}”`,
-              matches: localMatches,
+              status: "local-search", html: "", title, matches: localMatches,
               notice: "La ricerca online non è disponibile: mostro i brani salvati su questo dispositivo.",
             });
-            return;
+          } else {
+            setPage({ status: "search-error", html: "", title: "Ricerca online non disponibile" });
           }
-          setPage({ status: "search-error", html: "", title: "Ricerca online non disponibile" });
           return;
         }
         setPage({ status: "error", html: "", title: error.message });
-      });
+      }
+    }
+    loadPage();
     return () => controller.abort();
-  }, [path, requestVersion]);
+  }, [path, requestVersion, isChordPage]);
+
+  function applySongUpdate() {
+    if (!page.pendingSong) return;
+    const song = page.pendingSong;
+    document.title = `${song.title} · Accordi dal Krym`;
+    setPage({ status: "ready", song, title: song.title, source: "network", refreshing: false });
+    setSavedPages(rememberSavedPage(window.localStorage, path, song.title, song.artist));
+    setPdfState(EMPTY_PDF_STATE);
+  }
 
   useEffect(() => {
     if (!autoScroll) return undefined;
-    // Base interval ~52ms per pixel at 1.0x (~19.2 px/s).
-    // Repositioned scale: 0.5x (~9.6 px/s), 0.75x (~14.4 px/s), 1.0x (~19.2 px/s), 1.25x (~24 px/s), 1.5x (~28.8 px/s), 2.0x (~38.5 px/s)
-    const intervalMs = Math.max(10, Math.round(52 / scrollSpeed));
+    // Slow performance scale: 0.5x = 2.5 px/s, 1x = 5 px/s, 2x = 10 px/s.
+    const intervalMs = Math.max(10, Math.round(200 / scrollSpeed));
     let isUserInteracting = false;
     let resumeTimeout = null;
 
@@ -533,15 +635,22 @@ export function App() {
       pauseInteraction();
       resumeInteraction(800);
     };
+    const onKeyDown = (e) => {
+      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Space", " "].includes(e.key)) {
+        pauseInteraction();
+        resumeInteraction(800);
+      }
+    };
 
     window.addEventListener("touchstart", onTouchStart, { passive: true });
     window.addEventListener("touchend", onTouchEnd, { passive: true });
     window.addEventListener("touchcancel", onTouchEnd, { passive: true });
     window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true });
 
     const timer = window.setInterval(() => {
       if (isUserInteracting) return;
-      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      const atBottom = Math.ceil(window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 4;
       if (atBottom) {
         setAutoScroll(false);
         return;
@@ -556,6 +665,7 @@ export function App() {
       window.removeEventListener("touchend", onTouchEnd);
       window.removeEventListener("touchcancel", onTouchEnd);
       window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, [autoScroll, scrollSpeed]);
 
@@ -648,7 +758,7 @@ export function App() {
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Vai al contenuto</a>
-      <header className="site-header">
+      <header className="site-header" ref={headerRef}>
         <div className={`header-main${isHome ? " is-home" : ""}`}>
           <button className="brand" onClick={() => navigate("/")} aria-label="Torna alla home">
             <span>ACCORDI DAL KRYM</span>
@@ -783,6 +893,16 @@ export function App() {
                 {page.song.artist ? <p>{page.song.artist}</p> : null}
               </header>
             ) : null}
+            {isChordPage && page.status === "ready" && page.source === "saved" ? (
+              <div className="reader-cache-status">
+                <p role="status">{page.refreshing
+                  ? "Copia salvata · Verifico aggiornamenti…"
+                  : page.pendingSong
+                    ? "Copia salvata · È disponibile un aggiornamento."
+                    : "Copia salvata · Aggiornamento online non disponibile."}</p>
+                {page.pendingSong ? <button type="button" onClick={applySongUpdate}>Mostra aggiornamento</button> : null}
+              </div>
+            ) : null}
             {isChordPage && page.status === "ready" ? (
               <div className="music-toolbar" aria-label="Strumenti per gli accordi">
                 <div className="toolbar-group toolbar-transpose" aria-label="Traspositore">
@@ -833,10 +953,34 @@ export function App() {
             {isChordPage && (pdfState.message || pdfState.error) ? (
               <p className={`pdf-status${pdfState.error ? " is-error" : ""}`} role="status">{pdfState.error || pdfState.message}</p>
             ) : null}
-            {page.status === "loading" ? <div className="loading">Caricamento della pagina pulita…</div> : null}
-            {page.status === "searching" ? <div className="loading" role="status">Ricerca in corso… Il primo risultato può richiedere alcuni secondi.</div> : null}
-            {page.status === "error" ? <div className="error">{page.title}. Riprova tra poco.</div> : null}
-            {page.status === "search-error" ? <div className="error">{page.title}. Premi Cerca per riprovare.</div> : null}
+            {page.status === "loading" ? (
+              <div className="loading" role="status">
+                <span className="loading-spinner" aria-hidden="true" />
+                <span>Caricamento della pagina pulita…</span>
+              </div>
+            ) : null}
+            {page.status === "searching" ? (
+              <div className="loading" role="status">
+                <span className="loading-spinner" aria-hidden="true" />
+                <span>Ricerca in corso… Il primo risultato può richiedere alcuni secondi.</span>
+              </div>
+            ) : null}
+            {page.status === "error" ? (
+              <div className="error" role="alert">
+                <p>{page.title}. Riprova tra poco.</p>
+                <button type="button" className="retry-btn" onClick={() => setRequestVersion((v) => v + 1)}>
+                  Riprova
+                </button>
+              </div>
+            ) : null}
+            {page.status === "search-error" ? (
+              <div className="error" role="alert">
+                <p>{page.title}. Premi Cerca per riprovare.</p>
+                <button type="button" className="retry-btn" onClick={() => setRequestVersion((v) => v + 1)}>
+                  Riprova ricerca
+                </button>
+              </div>
+            ) : null}
             {page.status === "search-results" ? (
               <section className="search-results">
                 <p className="eyebrow">Ricerca online</p>

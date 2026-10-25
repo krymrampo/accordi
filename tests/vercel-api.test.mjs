@@ -36,3 +36,27 @@ test("page function returns upstream HTML with a Vercel cache policy", async () 
   assert.match(response.body.html, /Hey You/);
   assert.match(response.headers["Cache-Control"], /s-maxage=604800/);
 });
+
+test("rejects unsupported methods and invalid paths before contacting the origin", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => { throw new Error("Unexpected upstream request"); };
+  try {
+    const unsupported = mockResponse();
+    await pageHandler({ method: 'POST', query: { path: '/accordi/test/' } }, unsupported);
+    assert.equal(unsupported.statusCode, 405);
+    assert.equal(unsupported.headers.Allow, 'GET');
+    const invalid = mockResponse();
+    await pageHandler({ method: 'GET', query: { path: 'https://example.com/private' } }, invalid);
+    assert.equal(invalid.statusCode, 400);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("keeps upstream failure details in a 502 JSON response", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('Not found', { status: 404 });
+  const response = mockResponse();
+  try { await pageHandler({ method: 'GET', query: { path: '/accordi/missing/' } }, response); }
+  finally { globalThis.fetch = originalFetch; }
+  assert.equal(response.statusCode, 502);
+  assert.match(response.body.error, /404/);
+});

@@ -57,16 +57,16 @@ test("replaces trailing source descriptions with the saved-song list", async ({ 
   await page.goto(songPath);
 
   await expect(page.locator(".source-content #credits")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Brani salvati" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "I miei brani" })).toBeVisible();
   await expect(page.locator(".song-saved-list li")).toHaveCount(2);
   await expect(page.locator(".song-saved-list")).toContainText("Solo");
   await expect(page.locator(".song-saved-list")).toContainText("Girasole");
   await expect(page.locator(".song-saved-list")).toContainText("Trasposizione -2");
   await expect(page.locator(".song-saved-list")).toContainText("Testo 119%");
-  await expect(page.locator(".song-saved-list")).not.toContainText("Giorgia");
+  await expect(page.locator(".song-saved-list")).toContainText("Giorgia");
 });
 
-for (const width of [320, 390, 760, 1280]) {
+for (const width of [320, 390, 760, 768, 1024, 1280]) {
   test(`keeps chord rows aligned inside one horizontal scroller at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(songPath);
@@ -232,5 +232,246 @@ test("downloads valid PDFs at zero, positive and negative transpositions", async
     const bytes = await readFile(await download.path());
     expect(bytes.subarray(0, 4).toString()).toBe("%PDF");
     await expect(page.locator(".pdf-status")).toContainText("Download");
+  }
+});
+
+function searchFixture(term) {
+  return `<main id="content">${[1, 2, 3].map((n) => `<div class="risultati"><a href="/accordi/test/${term.toLowerCase()}-${n}/">${term} ${n}<span class="tags-search">Artista</span></a></div>`).join("")}</main>`;
+}
+
+test("header suggestions stay in separate rows and support keyboard selection", async ({ page }) => {
+  await page.route("**/api/page?**", (route) => {
+    const path = new URL(route.request().url()).searchParams.get("path");
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ html: path.startsWith('/?s=') ? searchFixture('Solo') : fixture }) });
+  });
+  await page.goto(songPath);
+  const input = page.getByRole("combobox");
+  await input.fill("Solo");
+  await expect(page.locator('.live-search-item')).toHaveCount(4);
+  const rows = await page.locator('.live-search-item').evaluateAll((items) => items.map((el) => ({ y: el.getBoundingClientRect().top, h: el.getBoundingClientRect().height, position: getComputedStyle(el).position })));
+  expect(rows.every((row, index) => row.position !== 'absolute' && (!index || row.y >= rows[index - 1].y + rows[index - 1].h))).toBe(true);
+  await input.press('ArrowDown');
+  const selectedId = await input.getAttribute('aria-activedescendant');
+  expect(selectedId).toBeTruthy();
+  await expect(page.locator(`[id="${selectedId}"]`)).toHaveAttribute('aria-selected', 'true');
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/solo-1/);
+});
+
+test("failed suggestions are distinguished from an empty search and can recover", async ({ page }) => {
+  await page.route("**/api/page?**", (route) => route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"Origine non disponibile"}' }));
+  await page.goto('/');
+  await page.getByRole('combobox').fill('Errore');
+  await expect(page.getByText(/Suggerimenti online non disponibili/)).toBeVisible();
+  await expect(page.getByText(/Nessun brano trovato/)).toHaveCount(0);
+  await page.route("**/api/page?**", (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: searchFixture('Nuovo') }) }));
+  await page.getByRole('combobox').fill('Nuovo');
+  await expect(page.getByRole('option')).toHaveCount(3);
+});
+
+test("new queries clear previous suggestions while the next request is pending", async ({ page }) => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/page?**', async (route) => {
+    const query = new URL(new URL(route.request().url()).searchParams.get('path'), 'https://source.test').searchParams.get('s');
+    if (query === 'Secondo') await pending;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: searchFixture(query) }) }).catch(() => {});
+  });
+  await page.goto('/');
+  const input = page.getByRole('combobox');
+  await input.fill('Primo');
+  await expect(page.getByRole('option')).toHaveCount(3);
+  await input.fill('Secondo');
+  await expect(page.getByRole('option')).toHaveCount(0);
+  await input.fill('Terzo');
+  release();
+  await expect(page.getByRole('option')).toHaveCount(3);
+  await expect(page.getByRole('listbox')).toContainText('Terzo');
+  await expect(page.getByRole('listbox')).not.toContainText('Secondo');
+});
+
+for (const theme of ['light', 'dark']) {
+  test(`sticky reader tools have opaque backgrounds in ${theme} mode`, async ({ page }) => {
+    await page.addInitScript((theme) => localStorage.setItem('accordi-clean:theme', theme), theme);
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.goto(songPath);
+    await expect(page.locator('.chord-sheet')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await expect.poll(() => page.locator('.music-toolbar').evaluate((el) => Math.abs(el.getBoundingClientRect().top - document.querySelector('.site-header').getBoundingClientRect().bottom))).toBeLessThanOrEqual(1);
+    for (const selector of ['.site-header', '.music-toolbar']) {
+      const bg = await page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(bg).toMatch(/^rgb\(/);
+    }
+  });
+}
+
+test("saved content opens before the network and updates only on request", async ({ page }) => {
+  const requestUrl = `/api/page?path=${encodeURIComponent(songPath)}`;
+  await page.addInitScript(async ({ requestUrl, fixture }) => {
+    const cache = await caches.open('accordi-pages-v1');
+    await cache.put(requestUrl, new Response(JSON.stringify({ html: fixture }), { headers: { 'content-type': 'application/json' } }));
+  }, { requestUrl, fixture });
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/page?**', async (route) => {
+    await pending;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: fixture.replaceAll('Solo', 'Versione nuova') }) }).catch(() => {});
+  });
+  await page.goto(songPath);
+  await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
+  await expect(page.getByText(/Copia salvata/)).toBeVisible();
+  await page.getByRole('button', { name: 'Alza di un semitono' }).click();
+  release();
+  await expect(page.getByRole('button', { name: 'Mostra aggiornamento' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
+  await expect(page.locator('.transpose-value')).toHaveText('+1');
+  await page.getByRole('button', { name: 'Mostra aggiornamento' }).click();
+  await expect(page.getByRole('heading', { name: 'Versione nuova', exact: true })).toBeVisible();
+  await expect(page.locator('.transpose-value')).toHaveText('+1');
+});
+
+test("navigation during loading cannot replace the home with an old response", async ({ page }) => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/page?**', async (route) => {
+    await pending;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: fixture }) }).catch(() => {});
+  });
+  await page.goto(songPath);
+  await page.getByRole('button', { name: 'Torna alla home' }).click();
+  release();
+  await expect(page.getByRole('heading', { name: 'Cerca un brano o un artista' })).toBeVisible();
+  await expect(page.locator('.chord-sheet')).toHaveCount(0);
+});
+
+test('wake lock is reacquired when the song becomes visible and released on navigation', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.testVisibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.testVisibility });
+    window.testWakeLocks = [];
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: {
+      request: async () => {
+        const sentinel = new EventTarget();
+        sentinel.released = false;
+        sentinel.release = async () => { sentinel.released = true; sentinel.dispatchEvent(new Event('release')); };
+        window.testWakeLocks.push(sentinel);
+        return sentinel;
+      },
+    } });
+  });
+  await page.goto(songPath);
+  await expect(page.getByText('Schermo Attivo', { exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    window.testVisibility = 'hidden';
+    await window.testWakeLocks[0].release();
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText('Schermo Attivo', { exact: true })).toHaveCount(0);
+  await page.evaluate(() => { window.testVisibility = 'visible'; document.dispatchEvent(new Event('visibilitychange')); });
+  await expect(page.getByText('Schermo Attivo', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.testWakeLocks.length)).toBe(2);
+  await page.getByRole('button', { name: 'Torna alla home' }).click();
+  await expect.poll(() => page.evaluate(() => window.testWakeLocks.every((lock) => lock.released))).toBe(true);
+});
+
+test('native print hides controls and exports the complete long sheet in both themes', async ({ page }) => {
+  const longFixture = fixture.replace('Intro:', 'Intro:\n' + 'DO                 SOL\nUna riga dello spartito da stampare\n\n'.repeat(50));
+  await page.route('**/api/page?**', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: longFixture }) }));
+  await page.goto(songPath);
+  await expect(page.locator('.chord-sheet')).toBeVisible();
+  await page.emulateMedia({ media: 'print' });
+  for (const selector of ['.site-header', '.music-toolbar', '.song-saved-library', '.reader-cache-status']) {
+    await expect(page.locator(selector)).toBeHidden();
+  }
+  const { PDFDocument } = await import('pdf-lib');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((theme) => document.documentElement.setAttribute('data-theme', theme), theme);
+    await expect(page.locator('.music-lyric').first()).toHaveCSS('color', 'rgb(0, 0, 0)');
+    await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+    await expect(page.locator('.reader-panel')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('.chord-sheet')).toHaveCSS('break-inside', 'auto');
+    const bytes = await page.pdf({ path: `/tmp/accordi-print-${theme}.pdf`, format: 'A4', printBackground: true });
+    const pdf = await PDFDocument.load(bytes);
+    expect(pdf.getPageCount()).toBeGreaterThan(2);
+  }
+});
+
+test('production service worker preserves saved reading and first PDF generation offline', async ({ browser }) => {
+  const { createServer } = await import('node:http');
+  const { stat } = await import('node:fs/promises');
+  const { default: path } = await import('node:path');
+  const root = path.resolve('dist/client');
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png' };
+  let backendUnavailable = false;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === '/api/page') {
+      response.writeHead(backendUnavailable ? 502 : 200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=0, s-maxage=604800' });
+      response.end(JSON.stringify(backendUnavailable ? { error: 'Origine non disponibile' } : { html: fixture }));
+      return;
+    }
+    let file = path.join(root, url.pathname);
+    try { if (!(await stat(file)).isFile()) throw Error(); }
+    catch { file = path.join(root, 'index.html'); }
+    response.setHeader('content-type', types[path.extname(file)] || 'application/octet-stream');
+    response.end(await readFile(file));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const context = await browser.newContext({ acceptDownloads: true });
+  try {
+    const page = await context.newPage();
+    const url = `http://127.0.0.1:${server.address().port}${songPath}`;
+    await page.goto(url);
+    await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    });
+    backendUnavailable = true;
+    await page.reload();
+    await expect(page.getByText('Copia salvata · Aggiornamento online non disponibile.', { exact: true })).toBeVisible();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await page.reload();
+    await expect(page.getByText('Copia salvata · Aggiornamento online non disponibile.', { exact: true })).toBeVisible();
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
+    await expect(page.getByText('Copia salvata · Aggiornamento online non disponibile.', { exact: true })).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'PDF', exact: true }).click();
+    const download = await downloadPromise;
+    const bytes = await readFile(await download.path());
+    expect(bytes.subarray(0, 4).toString()).toBe('%PDF');
+  } finally {
+    await context.close();
+    server.closeAllConnections();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('every autoscroll speed uses the slower performance scale', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 400 });
+  await page.goto(songPath);
+  await expect(page.locator('.chord-sheet')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const time = new Date('2026-10-25T12:00:00Z');
+  await page.clock.install({ time });
+  await page.clock.pauseAt(time);
+  for (const [speed, expectedPixels] of [[0.5, 10], [0.75, 15], [1, 20], [1.25, 25], [1.5, 30], [2, 40]]) {
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.getByRole('button', { name: 'Auto-scroll', exact: true }).click();
+    await page.getByLabel('Velocità autoscroll').selectOption(String(speed));
+    const start = await page.evaluate(() => window.scrollY);
+    await page.clock.runFor(4000);
+    const distance = await page.evaluate(() => window.scrollY) - start;
+    expect(distance, `distance at ${speed}x`).toBeGreaterThanOrEqual(expectedPixels - 1);
+    expect(distance, `distance at ${speed}x`).toBeLessThanOrEqual(expectedPixels + 1);
+    await page.getByRole('button', { name: 'Ferma', exact: true }).click();
+    const stoppedAt = await page.evaluate(() => window.scrollY);
+    await page.clock.runFor(1000);
+    expect(await page.evaluate(() => window.scrollY)).toBe(stoppedAt);
   }
 });
