@@ -612,8 +612,8 @@ export function App() {
 
   useEffect(() => {
     if (!autoScroll) return undefined;
-    // Slow performance scale: 0.5x = 2.5 px/s, 1x = 5 px/s, 2x = 10 px/s.
-    const intervalMs = Math.max(10, Math.round(200 / scrollSpeed));
+    // At 1× the reader advances one CSS pixel every 160 ms.
+    const intervalMs = Math.round(160 / scrollSpeed);
     let isUserInteracting = false;
     let resumeTimeout = null;
 
@@ -812,7 +812,7 @@ export function App() {
                 <BookmarkIcon />
                 <h2 id="saved-library-title">Brani salvati</h2>
               </div>
-              <span>{filteredSavedPages.length} di {savedPages.length} {savedPages.length === 1 ? "brano" : "brani"}</span>
+              <span>{savedFilter.trim() && `${filteredSavedPages.length} di `}{savedPages.length} {savedPages.length === 1 ? "brano" : "brani"}</span>
             </div>
 
             {savedPages.length > 0 ? (
@@ -906,7 +906,7 @@ export function App() {
             {isChordPage && page.status === "ready" ? (
               <div className="music-toolbar" aria-label="Strumenti per gli accordi">
                 <div className="toolbar-group toolbar-transpose" aria-label="Traspositore">
-                  <span className="toolbar-label">Tonalità</span>
+                  <span className="toolbar-label">Trasponi</span>
                   <button className="toolbar-square" disabled={transpose <= TRANSPOSE_MIN} onClick={() => changeTranspose(transpose - 1)} aria-label="Abbassa di un semitono">−</button>
                   <strong className="toolbar-value transpose-value">{transpose > 0 ? `+${transpose}` : transpose}</strong>
                   <button className="toolbar-square" disabled={transpose >= TRANSPOSE_MAX} onClick={() => changeTranspose(transpose + 1)} aria-label="Alza di un semitono">+</button>
@@ -918,21 +918,16 @@ export function App() {
                   <button className={`toolbar-action${autoScroll ? " is-active" : ""}`} onClick={() => setAutoScroll((value) => !value)}>
                     <PlayIcon paused={autoScroll} /><span>{autoScroll ? "Ferma" : "Auto-scroll"}</span>
                   </button>
-                  {autoScroll ? (
-                    <select
-                      className="toolbar-speed-select"
-                      value={scrollSpeed}
-                      onChange={(e) => setScrollSpeed(Number(e.target.value))}
-                      aria-label="Velocità autoscroll"
-                    >
-                      <option value={0.5}>0.5x</option>
-                      <option value={0.75}>0.75x</option>
-                      <option value={1}>1.0x</option>
-                      <option value={1.25}>1.25x</option>
-                      <option value={1.5}>1.5x</option>
-                      <option value={2}>2.0x</option>
-                    </select>
-                  ) : null}
+                  <select
+                    className="toolbar-speed-select"
+                    value={scrollSpeed}
+                    onChange={(e) => setScrollSpeed(Number(e.target.value))}
+                    aria-label="Velocità autoscroll"
+                  >
+                    {[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((speed) => (
+                      <option key={speed} value={speed}>{speed.toLocaleString("it-IT")}×</option>
+                    ))}
+                  </select>
                 </div>
                 <div className="toolbar-group toolbar-font" aria-label="Dimensione testo e accordi">
                   <span className="toolbar-label">Testo</span>

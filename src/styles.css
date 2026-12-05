@@ -19,7 +19,7 @@
   --success: #33815a;
   --danger: #9a3531;
   --shadow: none;
-  --chord-color: #b87525;
+  --chord-color: #8d5619;
 }
 
 [data-theme="dark"] {
@@ -841,8 +841,7 @@ a:focus-visible,
   font-family: inherit;
   font-size: 13px;
   font-weight: 650;
-  height: 38px;
-  min-height: 38px;
+  min-height: 44px;
   padding: 0 8px;
   transition: border-color .15s ease, background-color .15s ease;
 }
@@ -1255,6 +1254,7 @@ a:focus-visible,
 @media (max-width: 1120px) {
   .header-main { padding-inline: 24px; }
   .reader-panel { padding-inline: 34px; }
+  .reader-meta { position: static; margin-bottom: 8px; }
   .music-toolbar { margin-inline: -34px; padding-inline: 34px; }
   .toolbar-main-actions { margin-left: 0; }
 }

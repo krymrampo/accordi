@@ -245,7 +245,7 @@ test("header suggestions stay in separate rows and support keyboard selection", 
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ html: path.startsWith('/?s=') ? searchFixture('Solo') : fixture }) });
   });
   await page.goto(songPath);
-  const input = page.getByRole("combobox");
+  const input = page.getByRole("combobox", { name: "Cerca una canzone o un artista" });
   await input.fill("Solo");
   await expect(page.locator('.live-search-item')).toHaveCount(4);
   const rows = await page.locator('.live-search-item').evaluateAll((items) => items.map((el) => ({ y: el.getBoundingClientRect().top, h: el.getBoundingClientRect().height, position: getComputedStyle(el).position })));
@@ -451,7 +451,7 @@ test('production service worker preserves saved reading and first PDF generation
   }
 });
 
-test('every autoscroll speed uses the slower performance scale', async ({ page }) => {
+test('every autoscroll speed can be preset and advances at the live reading pace', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 400 });
   await page.goto(songPath);
@@ -460,10 +460,10 @@ test('every autoscroll speed uses the slower performance scale', async ({ page }
   const time = new Date('2026-10-25T12:00:00Z');
   await page.clock.install({ time });
   await page.clock.pauseAt(time);
-  for (const [speed, expectedPixels] of [[0.5, 10], [0.75, 15], [1, 20], [1.25, 25], [1.5, 30], [2, 40]]) {
+  for (const [speed, expectedPixels] of [[0.5, 12.5], [0.75, 18.75], [1, 25], [1.25, 31.25], [1.5, 37.5], [2, 50], [3, 75]]) {
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-    await page.getByRole('button', { name: 'Auto-scroll', exact: true }).click();
     await page.getByLabel('Velocità autoscroll').selectOption(String(speed));
+    await page.getByRole('button', { name: 'Auto-scroll', exact: true }).click();
     const start = await page.evaluate(() => window.scrollY);
     await page.clock.runFor(4000);
     const distance = await page.evaluate(() => window.scrollY) - start;
