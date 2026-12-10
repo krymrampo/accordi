@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChordSheet } from "./ChordSheet.jsx";
+import { ChordEditor, SongNote, useSongPersonalization } from "./SongPersonalization.jsx";
 import {
   BookmarkIcon,
   ChevronIcon,
@@ -31,9 +32,10 @@ import {
 } from "./savedPages.js";
 import { extractSearchResults, getSearchTerm, searchSavedPages } from "./searchResults.js";
 import { fetchPage, readCachedPage } from "./pageCache.js";
+import { applyChordEdits, chordOptions, chordSymbol, musicRevision, originalChordAt, updateChordEdit } from "./songPersonalization.js";
 
 
-const EMPTY_PDF_STATE = { status: "idle", file: null, path: "", transpose: 0, message: "", error: "" };
+const EMPTY_PDF_STATE = { status: "idle", file: null, song: null, transpose: 0, message: "", error: "" };
 
 function normalizePath(value) {
   try {
@@ -394,8 +396,11 @@ export function App() {
   const [savedFilter, setSavedFilter] = useState("");
   const [savedSort, setSavedSort] = useState("recent");
   const [pdfState, setPdfState] = useState(EMPTY_PDF_STATE);
+  const pdfRequest = useRef(0);
   const [readerFontSize, setReaderFontSize] = useState(READER_FONT_DEFAULT);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [editingChord, setEditingChord] = useState(null);
+  const [chordUndo, setChordUndo] = useState(null);
   const headerRef = useRef(null);
   const [theme, setTheme] = useState(() => {
     try {
@@ -408,6 +413,17 @@ export function App() {
 
   const isChordPage = useMemo(() => path.startsWith("/accordi/"), [path]);
   const isHome = path === "/";
+  const sourceSong = isChordPage && page.song?.sourcePath === path ? page.song : null;
+  const personalization = useSongPersonalization(isChordPage ? path : "");
+  const { note, revisions } = personalization.value;
+  const revision = useMemo(() => sourceSong ? musicRevision(sourceSong) : null, [sourceSong]);
+  const edits = revisions[revision];
+  const hasOlderEdits = !edits && Object.keys(revisions).length > 0;
+  const editedSong = useMemo(() => sourceSong && applyChordEdits(sourceSong, edits), [sourceSong, edits]);
+  const exportSong = useMemo(() => editedSong && { ...editedSong, note }, [editedSong, note]);
+  const editorOptions = useMemo(() => editingChord && sourceSong
+    ? chordOptions(sourceSong, transpose, editingChord.key)
+    : [], [editingChord, sourceSong, transpose]);
 
   useEffect(() => {
     const updateHeight = () => {
@@ -439,7 +455,7 @@ export function App() {
     setAutoScroll(false);
     window.history.pushState({}, "", cleanPath);
     setPath(cleanPath);
-    setPdfState(EMPTY_PDF_STATE);
+    invalidatePdf();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -517,8 +533,10 @@ export function App() {
     const savedPage = saved.find((item) => item.path === path);
     setTranspose(savedPage?.transpose ?? 0);
     setReaderFontSize(savedPage?.fontSize ?? READER_FONT_DEFAULT);
-    setPdfState(EMPTY_PDF_STATE);
+    invalidatePdf();
     setAutoScroll(false);
+    setEditingChord(null);
+    setChordUndo(null);
 
     if (path === "/") {
       document.title = "Accordi dal Krym · Cerca un brano";
@@ -607,7 +625,9 @@ export function App() {
     document.title = `${song.title} · Accordi dal Krym`;
     setPage({ status: "ready", song, title: song.title, source: "network", refreshing: false });
     setSavedPages(rememberSavedPage(window.localStorage, path, song.title, song.artist));
-    setPdfState(EMPTY_PDF_STATE);
+    invalidatePdf();
+    setEditingChord(null);
+    setChordUndo(null);
   }
 
   useEffect(() => {
@@ -705,13 +725,59 @@ export function App() {
     const normalized = Math.max(TRANSPOSE_MIN, Math.min(TRANSPOSE_MAX, nextValue));
     setTranspose(normalized);
     setSavedPages(updateSavedPagePreferences(window.localStorage, path, { transpose: normalized }));
-    setPdfState(EMPTY_PDF_STATE);
+    invalidatePdf();
   }
 
   function changeReaderFontSize(nextValue) {
     const normalized = Math.max(READER_FONT_MIN, Math.min(READER_FONT_MAX, Math.round(nextValue)));
     setReaderFontSize(normalized);
     setSavedPages(updateSavedPagePreferences(window.localStorage, path, { fontSize: normalized }));
+  }
+
+  function invalidatePdf() {
+    pdfRequest.current += 1;
+    setPdfState(EMPTY_PDF_STATE);
+  }
+
+  function changeSongNote(value) {
+    personalization.update((current) => ({ ...current, note: value }));
+    invalidatePdf();
+  }
+
+  const openChordEditor = useCallback((target) => {
+    setAutoScroll(false);
+    setEditingChord(target);
+  }, []);
+
+  function closeChordEditor(selection) {
+    const target = editingChord;
+    setEditingChord(null);
+    if (selection === undefined || !sourceSong || !target) return;
+
+    const { position, trigger } = target;
+    const original = chordSymbol(originalChordAt(sourceSong, position));
+    const replacement = selection === original ? undefined : selection;
+    if (replacement === edits?.[position]) return;
+
+    const sheet = trigger.closest(".chord-sheet-scroll");
+    if (replacement === null) sheet?.focus({ preventScroll: true });
+    let previous;
+    personalization.update((current) => {
+      previous = current.revisions[revision]?.[position];
+      return updateChordEdit(current, revision, position, replacement);
+    });
+    setChordUndo({ position, previous, replacement, sheet });
+    invalidatePdf();
+  }
+
+  function undoChordEdit() {
+    const { position, previous, replacement, sheet } = chordUndo;
+    personalization.update((current) => current.revisions[revision]?.[position] === replacement
+      ? updateChordEdit(current, revision, position, previous)
+      : current);
+    sheet?.focus({ preventScroll: true });
+    setChordUndo(null);
+    invalidatePdf();
   }
 
   const visibleSongBlocks = useMemo(() => {
@@ -725,19 +791,21 @@ export function App() {
   }, [page]);
 
   async function handlePdf() {
-    if (page.status !== "ready" || pdfState.status === "preparing") return;
+    if (!exportSong || pdfState.status === "preparing") return;
+    const request = ++pdfRequest.current;
     setPdfState((current) => ({ ...current, status: "preparing", message: "", error: "" }));
 
     try {
       const pdfTools = await import("./songPdf.js");
-      const isCurrentFile = pdfState.file && pdfState.path === path && pdfState.transpose === transpose;
-      const file = isCurrentFile ? pdfState.file : await pdfTools.createSongPdfFile(page.song, transpose);
+      const isCurrentFile = pdfState.file && pdfState.song === exportSong && pdfState.transpose === transpose;
+      const file = isCurrentFile ? pdfState.file : await pdfTools.createSongPdfFile(exportSong, transpose);
+      if (request !== pdfRequest.current) return;
 
       if (pdfTools.canSharePdf(file)) {
-        setPdfState({ status: "ready", file, path, transpose, message: "PDF pronto: puoi salvarlo o condividerlo.", error: "" });
+        setPdfState({ status: "ready", file, song: exportSong, transpose, message: "PDF pronto: puoi salvarlo o condividerlo.", error: "" });
         try {
-          await pdfTools.sharePdf(file, page.song);
-          setPdfState({ ...EMPTY_PDF_STATE, message: "PDF consegnato al dispositivo." });
+          await pdfTools.sharePdf(file, exportSong);
+          if (request === pdfRequest.current) setPdfState({ ...EMPTY_PDF_STATE, message: "PDF consegnato al dispositivo." });
         } catch (error) {
           if (error?.name !== "AbortError" && error?.name !== "NotAllowedError") throw error;
         }
@@ -746,6 +814,7 @@ export function App() {
         setPdfState({ ...EMPTY_PDF_STATE, message: "Download del PDF avviato." });
       }
     } catch (error) {
+      if (request !== pdfRequest.current) return;
       setPdfState((current) => ({
         ...current,
         status: current.file ? "ready" : "idle",
@@ -888,10 +957,18 @@ export function App() {
               </div>
             ) : null}
             {page.status === "ready" ? (
-              <header className="song-heading">
+              <header className={`song-heading${sourceSong ? " has-song-note" : ""}`}>
                 <h1>{displaySongTitle(page.song.title)}</h1>
                 {page.song.artist ? <p>{page.song.artist}</p> : null}
               </header>
+            ) : null}
+            {sourceSong ? (
+              <SongNote value={note} onChange={changeSongNote} onFocus={() => setAutoScroll(false)} />
+            ) : null}
+            {sourceSong && (personalization.unsaved || hasOlderEdits) ? (
+              <p className="song-personalization-status" role="status">{personalization.unsaved
+                ? "Salvataggio sul dispositivo non riuscito. Le modifiche restano disponibili finché questa pagina è aperta."
+                : "Gli accordi personalizzati sono salvati per una versione precedente del brano."}</p>
             ) : null}
             {isChordPage && page.status === "ready" && page.source === "saved" ? (
               <div className="reader-cache-status">
@@ -1011,7 +1088,14 @@ export function App() {
             {page.status === "ready" ? (
               <article className="source-content" onClick={handleContentClick}>
                 {visibleSongBlocks.map((block, index) => block.type === "music" ? (
-                  <ChordSheet block={page.song.musicBlocks[block.musicIndex]} fontSize={readerFontSize} transpose={transpose} key={`${path}-music-${block.musicIndex}`} />
+                  <ChordSheet
+                    block={(editedSong ?? page.song).musicBlocks[block.musicIndex]}
+                    blockIndex={block.musicIndex}
+                    fontSize={readerFontSize}
+                    transpose={transpose}
+                    onEdit={sourceSong ? openChordEditor : undefined}
+                    key={`${path}-music-${block.musicIndex}`}
+                  />
                 ) : (
                   <div className="source-html-block" dangerouslySetInnerHTML={{ __html: block.html }} key={`html-${index}`} />
                 ))}
@@ -1020,6 +1104,16 @@ export function App() {
           </section>
           {page.status === "ready" ? (
             <SongSavedLibrary currentPath={path} items={savedPages} onNavigate={navigate} />
+          ) : null}
+          {sourceSong && editingChord ? (
+            <ChordEditor target={editingChord} options={editorOptions} onClose={closeChordEditor} />
+          ) : null}
+          {sourceSong && chordUndo ? (
+            <div className="chord-undo">
+              <span role="status">{chordUndo.replacement === null ? "Accordo rimosso" : "Accordo modificato"}</span>
+              <button type="button" onClick={undoChordEdit}>Annulla</button>
+              <button type="button" aria-label="Chiudi avviso" onClick={() => setChordUndo(null)}>×</button>
+            </div>
           ) : null}
         </main>
       )}

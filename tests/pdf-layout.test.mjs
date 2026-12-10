@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildPdfFileName, layoutSongForPdf } from "../src/pdfLayout.js";
 import { parseMusicText } from "../src/music.js";
+import { applyChordEdits, chordPosition } from "../src/songPersonalization.js";
 
 function fixture(repetitions = 1) {
   const rows = parseMusicText([
@@ -43,4 +44,18 @@ test("paginates long songs without clipping rows", () => {
       assert.ok(row.y + row.height <= layout.pageSize.height - layout.margins.top + 1);
     }
   }
+});
+
+test("lays out the multiline note above replaced and removed chords", () => {
+  const song = applyChordEdits(fixture(), {
+    [chordPosition(0, 0, 0, 0)]: "LAm",
+    [chordPosition(0, 0, 0, 1)]: null,
+  });
+  const { pages } = layoutSongForPdf({ ...song, note: "Piano nel verso\nRipeti il ritornello" }, 2);
+  const rows = pages.flat();
+  assert.deepEqual(rows.slice(0, 3).map(({ text }) => text), ["Nota del brano", "Piano nel verso", "Ripeti il ritornello"]);
+  const firstPair = rows.find(({ kind }) => kind === "pair");
+  assert.equal(firstPair.segments[0].chord, "SIm");
+  assert.equal(firstPair.segments[1].chord, "");
+  assert.equal(firstPair.segments.map(({ text }) => text).join("").trimEnd(), "Lascia che sia  tutto così");
 });

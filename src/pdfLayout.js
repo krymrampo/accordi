@@ -26,9 +26,10 @@ export function buildPdfFileName(song, delta) {
 
 function splitHard(value, maxColumns) {
   if (!value) return [""];
+  const characters = Array.from(value);
   const chunks = [];
-  for (let start = 0; start < value.length; start += maxColumns) {
-    chunks.push(value.slice(start, start + maxColumns));
+  for (let start = 0; start < characters.length; start += maxColumns) {
+    chunks.push(characters.slice(start, start + maxColumns).join(""));
   }
   return chunks;
 }
@@ -127,10 +128,21 @@ function layoutRows(song, maxColumns) {
   return rows;
 }
 
+function layoutNote(value, maxColumns) {
+  const note = value?.trim();
+  if (!note) return [];
+  const lines = note.split(/\r\n?|\n/).flatMap((line) => wrapText(line, maxColumns));
+  return [
+    { kind: "note-label", text: "Nota del brano", height: 15 },
+    ...lines.map((text) => ({ kind: "note", text, height: 13 })),
+    { kind: "blank", height: 9 },
+  ];
+}
+
 export function layoutSongForPdf(song, delta, options = {}) {
   const maxColumns = options.maxColumns || DEFAULT_MAX_COLUMNS;
   const transposedSong = transposeSong(song, delta);
-  const rows = layoutRows(transposedSong, maxColumns);
+  const rows = [...layoutNote(song.note, maxColumns), ...layoutRows(transposedSong, maxColumns)];
   const pages = [[]];
   const pageTop = PAGE_SIZE.height - MARGINS.top - HEADER_HEIGHT;
   const pageBottom = MARGINS.bottom + FOOTER_HEIGHT;

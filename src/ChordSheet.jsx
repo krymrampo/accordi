@@ -1,7 +1,24 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { transposeMusicBlock } from "./music.js";
+import { chordPosition } from "./songPersonalization.js";
 
-function PairRow({ row }) {
+function ChordLabel({ chord, position, musicKey, onEdit }) {
+  if (!chord) return <span className="music-chord is-empty" aria-hidden="true">{"\u00a0"}</span>;
+  if (!onEdit) return <span className="music-chord">{chord.display}</span>;
+  return (
+    <button
+      type="button"
+      className="music-chord music-chord-button"
+      aria-label={`Modifica accordo ${chord.display}`}
+      aria-haspopup="dialog"
+      onClick={(event) => onEdit({ chord, position, key: musicKey, trigger: event.currentTarget })}
+    >
+      {chord.display}
+    </button>
+  );
+}
+
+function PairRow({ row, position, musicKey, onEdit }) {
   return (
     <div className="music-row music-pair-row">
       <div className="music-pair-track">
@@ -11,10 +28,10 @@ function PairRow({ row }) {
           return (
             <span
               className="music-segment"
-              key={`${segment.chord?.original || "text"}-${index}`}
+              key={index}
               style={{ "--segment-ch": segmentCh }}
             >
-              <span className={`music-chord${segment.chord ? "" : " is-empty"}`}>{segment.chord?.display || "\u00a0"}</span>
+              <ChordLabel chord={segment.chord} position={position(index)} musicKey={musicKey} onEdit={onEdit} />
               <span className="music-lyric">{segment.text || "\u00a0"}</span>
             </span>
           );
@@ -25,12 +42,21 @@ function PairRow({ row }) {
 }
 
 
-function MusicRow({ row }) {
-  if (row.kind === "pair") return <PairRow row={row} />;
+function MusicRow({ row, position, musicKey, onEdit }) {
+  if (row.kind === "pair") return <PairRow row={row} position={position} musicKey={musicKey} onEdit={onEdit} />;
   if (row.kind === "chords") {
+    if (!row.tokens.length) return null;
     return (
       <div className="music-row music-progression">
-        {row.tokens.map((token, index) => <span className="music-chord" key={`${token.start}-${index}`}>{token.chord.display}</span>)}
+        {row.tokens.map((token, index) => (
+          <ChordLabel
+            key={token.start}
+            chord={token.chord}
+            position={position(token.slotIndex ?? index)}
+            musicKey={musicKey}
+            onEdit={onEdit}
+          />
+        ))}
       </div>
     );
   }
@@ -39,7 +65,7 @@ function MusicRow({ row }) {
   return <div className="music-row music-text">{row.text}</div>;
 }
 
-export const ChordSheet = memo(function ChordSheet({ block, transpose, fontSize = 16 }) {
+export const ChordSheet = memo(function ChordSheet({ block, blockIndex, transpose, fontSize = 16, onEdit }) {
   const renderedBlock = useMemo(() => transposeMusicBlock(block, transpose), [block, transpose]);
   const scrollRef = useRef(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -80,7 +106,15 @@ export const ChordSheet = memo(function ChordSheet({ block, transpose, fontSize 
         <div className="chord-sheet-content">
           {renderedBlock.sections.map((section, sectionIndex) => (
             <div className="music-section" data-key={section.transposedKey || undefined} key={`${section.key || "section"}-${sectionIndex}`}>
-              {section.rows.map((row, rowIndex) => <MusicRow row={row} key={`${row.kind}-${rowIndex}`} />)}
+              {section.rows.map((row, rowIndex) => (
+                <MusicRow
+                  key={`${row.kind}-${rowIndex}`}
+                  row={row}
+                  position={(slot) => chordPosition(blockIndex, sectionIndex, rowIndex, slot)}
+                  musicKey={section.key}
+                  onEdit={onEdit}
+                />
+              ))}
             </div>
           ))}
         </div>

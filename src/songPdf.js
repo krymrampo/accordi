@@ -66,8 +66,33 @@ function drawHeader(page, layout, fonts) {
   });
 }
 
+async function drawNoteImage(pdf, page, row, layout) {
+  // Let the browser supply glyphs that aren't in the embedded Latin font.
+  const scale = 3;
+  const width = layout.pageSize.width - layout.margins.left - layout.margins.right;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = row.height * scale;
+  const context = canvas.getContext("2d");
+  context.font = `${9 * scale}px monospace`;
+  context.fillStyle = "#242421";
+  context.fillText(row.text, 0, (row.height - 2) * scale, canvas.width);
+  const image = await pdf.embedPng(canvas.toDataURL("image/png"));
+  page.drawImage(image, { x: layout.margins.left, y: row.y, width, height: row.height });
+}
+
 function drawRow(page, row, layout, fonts, characterWidth) {
   const xStart = layout.margins.left;
+  if (row.kind === "note-label" || row.kind === "note") {
+    page.drawText(row.text, {
+      x: xStart,
+      y: row.y + 2,
+      size: 9,
+      font: row.kind === "note-label" ? fonts.sansBold : fonts.mono,
+      color: rgb(0.14, 0.14, 0.13),
+    });
+    return;
+  }
   if (row.kind === "pair") {
     let x = xStart;
     row.segments.forEach((segment) => {
@@ -136,12 +161,19 @@ export async function createSongPdfBytes(song, transpose) {
   pdf.setCreator("Accordi dal Krym");
   pdf.setProducer("Accordi dal Krym");
 
-  layout.pages.forEach((rows, pageIndex) => {
+  const noteCharacters = new Set(mono.getCharacterSet());
+  for (const [pageIndex, rows] of layout.pages.entries()) {
     const page = pdf.addPage([layout.pageSize.width, layout.pageSize.height]);
     drawHeader(page, layout, fonts);
-    rows.forEach((row) => drawRow(page, row, layout, fonts, characterWidth));
+    for (const row of rows) {
+      if (row.kind === "note" && [...row.text].some((character) => !noteCharacters.has(character.codePointAt(0)))) {
+        await drawNoteImage(pdf, page, row, layout);
+      } else {
+        drawRow(page, row, layout, fonts, characterWidth);
+      }
+    }
     drawFooter(page, layout, pageIndex + 1, layout.pages.length, fonts);
-  });
+  }
 
   return pdf.save();
 }

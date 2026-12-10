@@ -211,6 +211,117 @@ test("transposes flats, slash basses and enforces the selected range", async ({ 
   await expect(page.locator(".transpose-value")).toHaveText("-6");
 });
 
+test("keeps notes per song beneath the title and prints the current note as text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await page.goto(songPath);
+  const note = page.getByRole("textbox", { name: "Nota del brano" });
+  const noteText = "Capotasto al 2° tasto\nRipeti il ritornello";
+  await expect(note).toBeVisible();
+  const ordered = await note.evaluate((field) => {
+    const heading = document.querySelector(".song-heading").getBoundingClientRect();
+    const toolbar = document.querySelector(".music-toolbar").getBoundingClientRect();
+    const bounds = field.getBoundingClientRect();
+    return heading.bottom <= bounds.top && bounds.bottom <= toolbar.top;
+  });
+  expect(ordered).toBe(true);
+  await page.getByRole("button", { name: "Auto-scroll", exact: true }).click();
+  await note.fill(noteText);
+  await expect(page.getByRole("button", { name: "Auto-scroll", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(note).toHaveValue(noteText);
+  await page.goto("/accordi/test/secondo-brano/");
+  await expect(note).toHaveValue("");
+  await page.goto(songPath);
+  await expect(note).toHaveValue(noteText);
+
+  await page.emulateMedia({ media: "print" });
+  await expect(note).toBeHidden();
+  await expect(page.locator(".song-note-print")).toHaveText(`Nota del brano\n${noteText}`);
+  await expect(page.locator(".song-note-print")).toBeVisible();
+});
+
+test("centers the chord editor and aligns its controls on phones, tablets, and desktop", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(songPath);
+  await page.getByRole("button", { name: "Modifica accordo REm7/4", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Modifica accordo" });
+  await expect(dialog).toBeVisible();
+
+  for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    const layout = await dialog.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const dropdown = element.querySelector("select").getBoundingClientRect();
+      const save = element.querySelector("button[type='submit']").getBoundingClientRect();
+      const [remove, cancel] = [...element.querySelectorAll("button[type='button']")].map((button) => button.getBoundingClientRect());
+      return {
+        horizontalOffset: Math.abs(2 * bounds.left + bounds.width - innerWidth),
+        verticalOffset: Math.abs(2 * bounds.top + bounds.height - innerHeight),
+        hasGutter: bounds.left >= 16 && innerWidth - bounds.right >= 16,
+        controlsAligned: dropdown.left === save.left && dropdown.right === save.right
+          && remove.left === save.left && cancel.right === save.right && remove.top === cancel.top,
+        hasHorizontalOverflow: element.scrollWidth > element.clientWidth,
+      };
+    });
+    expect(layout.horizontalOffset).toBeLessThanOrEqual(2);
+    expect(layout.verticalOffset).toBeLessThanOrEqual(2);
+    expect(layout.hasGutter).toBe(true);
+    expect(layout.controlsAligned).toBe(true);
+    expect(layout.hasHorizontalOverflow).toBe(false);
+  }
+});
+
+test("edits one chord at a time, follows transposition, and supports removal and undo", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 750 });
+  await page.goto(songPath);
+  const firstProgression = page.locator(".music-progression").first();
+  const original = firstProgression.getByRole("button", { name: "Modifica accordo DO", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Modifica accordo" });
+  const picker = dialog.getByRole("combobox", { name: "Sostituisci con" });
+  const save = dialog.getByRole("button", { name: "Salva" });
+  const remove = dialog.getByRole("button", { name: "Rimuovi accordo" });
+
+  await original.press("Enter");
+  await expect(dialog).toBeVisible();
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await expect(remove).toBeVisible();
+  const labels = await picker.locator("option:not([disabled])").allTextContents();
+  expect(labels).toContain("REm7/4");
+  expect(labels).toContain("DOm");
+  expect(labels).toEqual([...labels].sort(new Intl.Collator("it", { numeric: true }).compare));
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(original).toBeFocused();
+
+  await page.getByRole("button", { name: "Alza di un semitono" }).click();
+  await firstProgression.getByRole("button", { name: "Modifica accordo REb", exact: true }).click();
+  await picker.selectOption({ label: "SI" });
+  await save.click();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo SI", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reimposta trasposizione", exact: true }).click();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo SIb", exact: true })).toBeVisible();
+
+  const firstPair = page.locator(".music-pair-row").first();
+  const repeated = firstPair.getByRole("button", { name: "Modifica accordo DO", exact: true });
+  await repeated.click();
+  await remove.click();
+  await expect(repeated).toHaveCount(0);
+  await expect(firstPair.locator(".music-lyric").first()).toContainText("Lascia che");
+  await page.locator(".chord-undo").getByRole("button", { name: "Annulla", exact: true }).click();
+  await expect(repeated).toBeVisible();
+
+  await repeated.click();
+  await remove.click();
+  await expect(repeated).toHaveCount(0);
+  await page.reload();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo SIb", exact: true })).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(repeated).toHaveCount(0);
+  await expect(firstPair.locator(".music-lyric").first()).toContainText("Lascia che");
+});
+
 test("downloads valid PDFs at zero, positive and negative transpositions", async ({ page }) => {
   for (const scenario of [
     { delta: 0, filename: "claudio-baglioni-solo-trasposizione-0.pdf" },
@@ -321,6 +432,10 @@ test("saved content opens before the network and updates only on request", async
   await page.goto(songPath);
   await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
   await expect(page.getByText(/Copia salvata/)).toBeVisible();
+  const firstChord = page.locator('.music-progression').first().getByRole('button', { name: 'Modifica accordo FA', exact: true });
+  await firstChord.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Rimuovi accordo' }).click();
+  await expect(firstChord).toHaveCount(0);
   await page.getByRole('button', { name: 'Alza di un semitono' }).click();
   release();
   await expect(page.getByRole('button', { name: 'Mostra aggiornamento' })).toBeVisible();
@@ -329,6 +444,31 @@ test("saved content opens before the network and updates only on request", async
   await page.getByRole('button', { name: 'Mostra aggiornamento' }).click();
   await expect(page.getByRole('heading', { name: 'Versione nuova', exact: true })).toBeVisible();
   await expect(page.locator('.transpose-value')).toHaveText('+1');
+  await expect(page.locator('.music-progression').first().getByRole('button', { name: 'Modifica accordo REb', exact: true })).toBeVisible();
+  await expect(page.locator('.music-progression').first().getByRole('button', { name: 'Modifica accordo SOLb', exact: true })).toHaveCount(0);
+});
+
+test("preserves the note and skips old chord edits after the source music changes", async ({ page }) => {
+  let html = fixture;
+  await page.route("**/api/page?**", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ html }) }));
+  await page.goto(songPath);
+  const note = page.getByRole("textbox", { name: "Nota del brano" });
+  const firstProgression = page.locator(".music-progression").first();
+  await note.fill("Rallenta nel finale");
+  await firstProgression.getByRole("button", { name: "Modifica accordo FA", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Rimuovi accordo" }).click();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo FA", exact: true })).toHaveCount(0);
+
+  html = fixture.replace("FA  DO  LAb", "SIm  DO  LAb");
+  await page.getByRole("button", { name: "Torna alla home" }).click();
+  await page.locator(".home-saved-list .saved-item-link").click();
+  const apply = page.getByRole("button", { name: "Mostra aggiornamento" });
+  await expect(apply).toBeVisible();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo SIm", exact: true })).toHaveCount(0);
+  await apply.click();
+  await expect(firstProgression.getByRole("button", { name: "Modifica accordo SIm", exact: true })).toBeVisible();
+  await expect(note).toHaveValue("Rallenta nel finale");
+  await expect(page.getByText(/accordi personalizzati sono salvati per una versione precedente/)).toBeVisible();
 });
 
 test("navigation during loading cannot replace the home with an old response", async ({ page }) => {
@@ -439,11 +579,24 @@ test('production service worker preserves saved reading and first PDF generation
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Solo', exact: true })).toBeVisible();
     await expect(page.getByText('Copia salvata · Aggiornamento online non disponibile.', { exact: true })).toBeVisible();
+    const note = page.getByRole('textbox', { name: 'Nota del brano' });
+    await note.fill('Rallenta nel finale\nControlla il MI♭');
+    const firstChord = page.locator('.music-progression').first().getByRole('button', { name: 'Modifica accordo FA', exact: true });
+    await firstChord.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Rimuovi accordo' }).click();
+    await expect(firstChord).toHaveCount(0);
+    await page.reload();
+    await expect(note).toHaveValue('Rallenta nel finale\nControlla il MI♭');
+    await expect(page.locator('.music-progression').first().getByRole('button', { name: 'Modifica accordo DO', exact: true })).toBeVisible();
+    await expect(firstChord).toHaveCount(0);
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'PDF', exact: true }).click();
     const download = await downloadPromise;
     const bytes = await readFile(await download.path());
     expect(bytes.subarray(0, 4).toString()).toBe('%PDF');
+    const { PDFDocument, PDFName } = await import('pdf-lib');
+    const pdf = await PDFDocument.load(bytes);
+    expect(pdf.getPage(0).node.Resources().has(PDFName.of('XObject'))).toBe(true);
   } finally {
     await context.close();
     server.closeAllConnections();
