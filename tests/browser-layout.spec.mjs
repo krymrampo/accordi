@@ -252,14 +252,16 @@ test("centers the chord editor and aligns its controls on phones, tablets, and d
     const layout = await dialog.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
       const dropdown = element.querySelector("select").getBoundingClientRect();
+      const annotation = element.querySelector("input").getBoundingClientRect();
       const save = element.querySelector("button[type='submit']").getBoundingClientRect();
       const [remove, cancel] = [...element.querySelectorAll("button[type='button']")].map((button) => button.getBoundingClientRect());
+      const aligned = (first, second) => Math.abs(first - second) < 1;
       return {
         horizontalOffset: Math.abs(2 * bounds.left + bounds.width - innerWidth),
         verticalOffset: Math.abs(2 * bounds.top + bounds.height - innerHeight),
         hasGutter: bounds.left >= 16 && innerWidth - bounds.right >= 16,
-        controlsAligned: dropdown.left === save.left && dropdown.right === save.right
-          && remove.left === save.left && cancel.right === save.right && remove.top === cancel.top,
+        controlsAligned: [dropdown, annotation].every((field) => aligned(field.left, save.left) && aligned(field.right, save.right))
+          && aligned(remove.left, save.left) && aligned(cancel.right, save.right) && aligned(remove.top, cancel.top),
         hasHorizontalOverflow: element.scrollWidth > element.clientWidth,
       };
     });
@@ -284,12 +286,13 @@ test("edits one chord at a time, follows transposition, and supports removal and
   await original.press("Enter");
   await expect(dialog).toBeVisible();
   await expect(picker).toBeFocused();
-  await expect(picker).toHaveValue("");
+  await expect(picker).toHaveValue("DO");
   await expect(save).toBeDisabled();
   await expect(remove).toBeVisible();
   const labels = await picker.locator("option:not([disabled])").allTextContents();
   expect(labels).toContain("REm7/4");
   expect(labels).toContain("DOm");
+  expect(labels).toContain("DO7+");
   expect(labels).toEqual([...labels].sort(new Intl.Collator("it", { numeric: true }).compare));
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -320,6 +323,68 @@ test("edits one chord at a time, follows transposition, and supports removal and
   await page.emulateMedia({ media: "print" });
   await expect(repeated).toHaveCount(0);
   await expect(firstPair.locator(".music-lyric").first()).toContainText("Lascia che");
+});
+
+test("annotates individual chords across reload, transposition, undo, and print", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(songPath);
+  const progression = page.locator(".music-progression").first();
+  const dialog = page.getByRole("dialog", { name: "Modifica accordo" });
+  const picker = dialog.getByRole("combobox", { name: "Sostituisci con" });
+  const note = dialog.getByRole("textbox", { name: "Nota sull’accordo" });
+  const save = dialog.getByRole("button", { name: "Salva" });
+  const undo = page.locator(".chord-undo").getByRole("button", { name: "Annulla", exact: true });
+
+  await progression.getByRole("button", { name: "Modifica accordo FA", exact: true }).click();
+  await expect(picker).toHaveValue("FA");
+  await expect(dialog).toHaveCSS("transition-property", "none");
+  await note.fill("  x2  ");
+  await expect(dialog.locator(".chord-editor-preview strong")).toHaveText("FA - x2");
+  await picker.selectOption("FA7+");
+  await expect(dialog.locator(".chord-editor-preview strong")).toHaveText("FA7+ - x2");
+  await save.click();
+
+  const annotated = progression.getByRole("button", { name: "Modifica accordo FA7+ - x2", exact: true });
+  await expect(annotated).toBeFocused();
+  await page.reload();
+  await expect(annotated).toBeVisible();
+  await page.getByRole("button", { name: "Alza di un semitono" }).click();
+  const transposed = progression.getByRole("button", { name: "Modifica accordo SOLb7+ - x2", exact: true });
+  await transposed.click();
+  await expect(picker).toHaveValue("FA7+");
+  await expect(note).toHaveValue("x2");
+  await note.fill("");
+  await save.click();
+  await expect(transposed).toHaveCount(0);
+  await undo.click();
+  await expect(transposed).toBeVisible();
+  await transposed.click();
+  await dialog.getByRole("button", { name: "Rimuovi accordo" }).click();
+  await expect(transposed).toHaveCount(0);
+  await undo.click();
+  await expect(transposed).toBeVisible();
+
+  await page.getByRole("button", { name: "Reimposta trasposizione", exact: true }).click();
+  const pair = page.locator(".music-pair-row").first();
+  const lyricChord = pair.getByRole("button", { name: "Modifica accordo DO", exact: true });
+  const longNote = "Più piano, poi ripeti al segno. ".repeat(5).trim();
+  await lyricChord.click();
+  await note.fill(longNote);
+  await save.click();
+  await expect(pair.locator(".is-annotated")).toHaveText(`DO - ${longNote}`);
+  const lyricTops = await pair.locator(".music-lyric").evaluateAll((lyrics) => lyrics.map((lyric) => lyric.getBoundingClientRect().top));
+  expect(new Set(lyricTops).size).toBe(1);
+  await expect(pair.locator(".music-lyric").first()).toContainText("Lascia che");
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "PDF", exact: true }).click();
+  const bytes = await readFile(await (await downloadPromise).path());
+  expect(bytes.subarray(0, 4).toString()).toBe("%PDF");
+  await page.emulateMedia({ media: "print" });
+  await expect(pair.locator(".is-annotated")).toHaveText(`DO - ${longNote}`);
+  await expect(annotated).toBeVisible();
+  await expect(dialog).toBeHidden();
 });
 
 test("downloads valid PDFs at zero, positive and negative transpositions", async ({ page }) => {

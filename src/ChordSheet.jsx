@@ -4,11 +4,12 @@ import { chordPosition } from "./songPersonalization.js";
 
 function ChordLabel({ chord, position, musicKey, onEdit }) {
   if (!chord) return <span className="music-chord is-empty" aria-hidden="true">{"\u00a0"}</span>;
-  if (!onEdit) return <span className="music-chord">{chord.display}</span>;
+  const className = `music-chord${chord.annotation ? " is-annotated" : ""}`;
+  if (!onEdit) return <span className={className}>{chord.display}</span>;
   return (
     <button
       type="button"
-      className="music-chord music-chord-button"
+      className={`${className} music-chord-button`}
       aria-label={`Modifica accordo ${chord.display}`}
       aria-haspopup="dialog"
       onClick={(event) => onEdit({ chord, position, key: musicKey, trigger: event.currentTarget })}
@@ -23,13 +24,14 @@ function PairRow({ row, position, musicKey, onEdit }) {
     <div className="music-row music-pair-row">
       <div className="music-pair-track">
         {row.segments.map((segment, index) => {
-          const chordLen = segment.chord?.display?.length || 0;
-          const segmentCh = Math.max(segment.width, chordLen, 1);
+          const chordLen = Array.from(segment.chord?.display ?? "").length;
+          const annotated = Boolean(segment.chord?.annotation);
+          const segmentCh = Math.max(segment.width, annotated ? 0 : chordLen, 1);
           return (
             <span
               className="music-segment"
               key={index}
-              style={{ "--segment-ch": segmentCh }}
+              style={{ "--segment-ch": segmentCh, "--annotated-ch": annotated ? chordLen : 0 }}
             >
               <ChordLabel chord={segment.chord} position={position(index)} musicKey={musicKey} onEdit={onEdit} />
               <span className="music-lyric">{segment.text || "\u00a0"}</span>

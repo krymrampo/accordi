@@ -66,27 +66,47 @@ function drawHeader(page, layout, fonts) {
   });
 }
 
-async function drawNoteImage(pdf, page, row, layout) {
+async function drawTextImage(pdf, page, text, { x, y, width, bold = false }) {
   // Let the browser supply glyphs that aren't in the embedded Latin font.
   const scale = 3;
-  const width = layout.pageSize.width - layout.margins.left - layout.margins.right;
+  const height = 13;
+  const baseline = 11;
   const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil(width * scale);
-  canvas.height = row.height * scale;
+  canvas.width = Math.ceil(Math.max(1, width) * scale);
+  canvas.height = height * scale;
   const context = canvas.getContext("2d");
-  context.font = `${9 * scale}px monospace`;
-  context.fillStyle = "#242421";
-  context.fillText(row.text, 0, (row.height - 2) * scale, canvas.width);
+  context.font = `${bold ? "bold " : ""}${9 * scale}px monospace`;
+  context.fillStyle = bold ? "#050505" : "#242421";
+  context.fillText(text, 0, baseline * scale, canvas.width);
   const image = await pdf.embedPng(canvas.toDataURL("image/png"));
-  page.drawImage(image, { x: layout.margins.left, y: row.y, width, height: row.height });
+  page.drawImage(image, { x, y: y - (height - baseline), width: canvas.width / scale, height });
 }
 
-function drawRow(page, row, layout, fonts, characterWidth) {
+function hasMissingGlyph(text, characters) {
+  return Array.from(text).some((character) => !characters.has(character.codePointAt(0)));
+}
+
+async function drawChord(pdf, page, chord, x, y, fonts, characterWidth) {
+  const width = Array.from(chord).length * characterWidth;
+  if (hasMissingGlyph(chord, fonts.chordCharacters)) {
+    await drawTextImage(pdf, page, chord, { x, y, width, bold: true });
+  } else {
+    page.drawText(chord, { x, y, size: 9, font: fonts.monoBold, color: rgb(0.02, 0.02, 0.02) });
+  }
+  return width;
+}
+
+async function drawRow(pdf, page, row, layout, fonts, characterWidth) {
   const xStart = layout.margins.left;
   if (row.kind === "note-label" || row.kind === "note") {
+    const position = { x: xStart, y: row.y + 2 };
+    if (row.kind === "note" && hasMissingGlyph(row.text, fonts.noteCharacters)) {
+      const width = layout.pageSize.width - layout.margins.left - layout.margins.right;
+      await drawTextImage(pdf, page, row.text, { ...position, width });
+      return;
+    }
     page.drawText(row.text, {
-      x: xStart,
-      y: row.y + 2,
+      ...position,
       size: 9,
       font: row.kind === "note-label" ? fonts.sansBold : fonts.mono,
       color: rgb(0.14, 0.14, 0.13),
@@ -95,19 +115,23 @@ function drawRow(page, row, layout, fonts, characterWidth) {
   }
   if (row.kind === "pair") {
     let x = xStart;
-    row.segments.forEach((segment) => {
+    for (const segment of row.segments) {
       if (segment.chord) {
-        page.drawText(segment.chord, { x, y: row.y + 12, size: 9, font: fonts.monoBold, color: rgb(0.02, 0.02, 0.02) });
+        await drawChord(pdf, page, segment.chord, x, row.y + 12, fonts, characterWidth);
       }
       if (segment.text) {
         page.drawText(segment.text, { x, y: row.y + 1, size: 9, font: fonts.mono, color: rgb(0.14, 0.14, 0.13) });
       }
       x += segment.width * characterWidth;
-    });
+    }
     return;
   }
   if (row.kind === "chords") {
-    page.drawText(row.chords.join("  "), { x: xStart, y: row.y + 2, size: 9, font: fonts.monoBold, color: rgb(0.02, 0.02, 0.02) });
+    let x = xStart;
+    for (const chord of row.chords) {
+      x += await drawChord(pdf, page, chord, x, row.y + 2, fonts, characterWidth);
+      x += 2 * characterWidth;
+    }
     return;
   }
   if (row.kind === "text" || row.kind === "raw") {
@@ -150,7 +174,14 @@ export async function createSongPdfBytes(song, transpose) {
     pdf.embedFont(monoBytes, { subset: true }),
     pdf.embedFont(monoBoldBytes, { subset: true }),
   ]);
-  const fonts = { sans, sansBold, mono, monoBold };
+  const fonts = {
+    sans,
+    sansBold,
+    mono,
+    monoBold,
+    noteCharacters: new Set(mono.getCharacterSet()),
+    chordCharacters: new Set(monoBold.getCharacterSet()),
+  };
   const characterWidth = mono.widthOfTextAtSize("M", 9);
   const contentWidth = 595.28 - 44 - 44;
   const layout = layoutSongForPdf(song, transpose, { maxColumns: Math.floor(contentWidth / characterWidth) });
@@ -161,16 +192,11 @@ export async function createSongPdfBytes(song, transpose) {
   pdf.setCreator("Accordi dal Krym");
   pdf.setProducer("Accordi dal Krym");
 
-  const noteCharacters = new Set(mono.getCharacterSet());
   for (const [pageIndex, rows] of layout.pages.entries()) {
     const page = pdf.addPage([layout.pageSize.width, layout.pageSize.height]);
     drawHeader(page, layout, fonts);
     for (const row of rows) {
-      if (row.kind === "note" && [...row.text].some((character) => !noteCharacters.has(character.codePointAt(0)))) {
-        await drawNoteImage(pdf, page, row, layout);
-      } else {
-        drawRow(page, row, layout, fonts, characterWidth);
-      }
+      await drawRow(pdf, page, row, layout, fonts, characterWidth);
     }
     drawFooter(page, layout, pageIndex + 1, layout.pages.length, fonts);
   }

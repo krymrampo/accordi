@@ -32,7 +32,7 @@ import {
 } from "./savedPages.js";
 import { extractSearchResults, getSearchTerm, searchSavedPages } from "./searchResults.js";
 import { fetchPage, readCachedPage } from "./pageCache.js";
-import { applyChordEdits, chordOptions, chordSymbol, musicRevision, originalChordAt, updateChordEdit } from "./songPersonalization.js";
+import { applyChordEdits, chordOptions, chordSymbol, musicRevision, originalChordAt, sameChordEdit, updateChordEdit } from "./songPersonalization.js";
 
 
 const EMPTY_PDF_STATE = { status: "idle", file: null, song: null, transpose: 0, message: "", error: "" };
@@ -422,7 +422,7 @@ export function App() {
   const editedSong = useMemo(() => sourceSong && applyChordEdits(sourceSong, edits), [sourceSong, edits]);
   const exportSong = useMemo(() => editedSong && { ...editedSong, note }, [editedSong, note]);
   const editorOptions = useMemo(() => editingChord && sourceSong
-    ? chordOptions(sourceSong, transpose, editingChord.key)
+    ? chordOptions(sourceSong, transpose, editingChord.key, chordSymbol(editingChord.chord))
     : [], [editingChord, sourceSong, transpose]);
 
   useEffect(() => {
@@ -756,23 +756,33 @@ export function App() {
 
     const { position, trigger } = target;
     const original = chordSymbol(originalChordAt(sourceSong, position));
-    const replacement = selection === original ? undefined : selection;
-    if (replacement === edits?.[position]) return;
+    let replacement = selection;
+    if (selection && !selection.annotation) {
+      replacement = selection.symbol === original ? undefined : selection.symbol;
+    }
 
-    const sheet = trigger.closest(".chord-sheet-scroll");
-    if (replacement === null) sheet?.focus({ preventScroll: true });
     let previous;
     personalization.update((current) => {
       previous = current.revisions[revision]?.[position];
-      return updateChordEdit(current, revision, position, replacement);
+      return sameChordEdit(previous, replacement) ? current : updateChordEdit(current, revision, position, replacement);
     });
+    if (sameChordEdit(previous, replacement)) return;
+
+    const sheet = trigger.closest(".chord-sheet-scroll");
+    if (replacement === null) sheet?.focus({ preventScroll: true });
+    else if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      trigger.animate?.(
+        [{ backgroundColor: "var(--chord-feedback)" }, { backgroundColor: "transparent" }],
+        { duration: 440, easing: "ease-out" },
+      );
+    }
     setChordUndo({ position, previous, replacement, sheet });
     invalidatePdf();
   }
 
   function undoChordEdit() {
     const { position, previous, replacement, sheet } = chordUndo;
-    personalization.update((current) => current.revisions[revision]?.[position] === replacement
+    personalization.update((current) => sameChordEdit(current.revisions[revision]?.[position], replacement)
       ? updateChordEdit(current, revision, position, previous)
       : current);
     sheet?.focus({ preventScroll: true });
@@ -829,8 +839,12 @@ export function App() {
       <a className="skip-link" href="#main-content">Vai al contenuto</a>
       <header className="site-header" ref={headerRef}>
         <div className={`header-main${isHome ? " is-home" : ""}`}>
-          <button className="brand" onClick={() => navigate("/")} aria-label="Torna alla home">
-            <span>ACCORDI DAL KRYM</span>
+          <button className="brand" type="button" onClick={() => navigate("/")} aria-label="Accordi dal Krym, torna alla home">
+            <img className="brand-mark" src="/icon.svg" width="36" height="36" alt="" />
+            <span className="brand-wordmark">
+              <span className="brand-label">ACCORDI</span>{" "}
+              <span className="brand-name">DAL KRYM</span>
+            </span>
           </button>
           <div className="header-actions">
             {!isHome ? (
@@ -1106,7 +1120,7 @@ export function App() {
             <SongSavedLibrary currentPath={path} items={savedPages} onNavigate={navigate} />
           ) : null}
           {sourceSong && editingChord ? (
-            <ChordEditor target={editingChord} options={editorOptions} onClose={closeChordEditor} />
+            <ChordEditor target={editingChord} options={editorOptions} transpose={transpose} onClose={closeChordEditor} />
           ) : null}
           {sourceSong && chordUndo ? (
             <div className="chord-undo">

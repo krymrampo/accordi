@@ -59,3 +59,33 @@ test("lays out the multiline note above replaced and removed chords", () => {
   assert.equal(firstPair.segments[1].chord, "");
   assert.equal(firstPair.segments.map(({ text }) => text).join("").trimEnd(), "Lascia che sia  tutto così");
 });
+
+test("lays out free-text labels within the PDF columns and transposes only their chord", () => {
+  const annotation = "Più piano, poi x2  ♪";
+  const longWord = "ripeti".repeat(12);
+  const source = fixture();
+  const sourceRows = source.musicBlocks[0].sections[0].rows;
+  const progressionIndex = sourceRows.length;
+  sourceRows.push(...parseMusicText("DO/SOL  LAm7", "DO").rows);
+  const song = applyChordEdits(source, {
+    [chordPosition(0, 0, 0, 0)]: { symbol: "FA7+", annotation },
+    [chordPosition(0, 0, 1, 0)]: { symbol: "DO/SOL", annotation: longWord },
+    [chordPosition(0, 0, progressionIndex, 0)]: { symbol: "DO/SOL", annotation: longWord },
+  });
+  const { pages, maxColumns } = layoutSongForPdf(song, 2, { maxColumns: 32 });
+  const rows = pages.flat();
+  const pair = rows.find(({ kind }) => kind === "pair");
+  assert.equal(pair.segments[0].chord, `SOL7+ - ${annotation}`);
+  assert.equal(pair.segments[0].text.trimEnd(), "Lascia che");
+  const progression = rows.filter(({ kind }) => kind === "chords");
+  assert.ok(progression[0].chords[0].startsWith("RE/LA -"));
+  const finalPair = rows.find(({ segments }) => segments?.some(({ text }) => text.startsWith("E il ")));
+  const lastPairLabel = finalPair.segments[0].chord;
+  const continuation = ({ chords }) => chords[0];
+  assert.equal(progression.slice(1, 3).map(continuation).join("") + lastPairLabel, longWord);
+  assert.equal(progression.slice(4).map(continuation).join(""), longWord);
+  for (const row of rows) {
+    if (row.kind === "pair") assert.ok(row.segments.reduce((width, segment) => width + segment.width, 0) <= maxColumns);
+    if (row.kind === "chords") assert.ok(Array.from(row.chords.join("  ")).length <= maxColumns);
+  }
+});

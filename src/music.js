@@ -115,6 +115,11 @@ export function transposeChord(chord, delta, keyContext) {
   return `${chord.leading}${root}${chord.quality}${bass}${chord.trailing}`;
 }
 
+export function formatChordLabel(chord, delta, keyContext) {
+  const symbol = transposeChord(chord, delta, keyContext);
+  return chord?.annotation ? `${symbol} - ${chord.annotation}` : symbol;
+}
+
 function expandTabs(value, size = 4) {
   let column = 0;
   let result = "";
@@ -216,7 +221,7 @@ function transposeRow(row, delta, keyContext) {
         ...segment,
         chord: segment.chord ? {
           ...segment.chord,
-          display: transposeChord(segment.chord, delta, keyContext),
+          display: formatChordLabel(segment.chord, delta, keyContext),
         } : null,
       })),
     };
@@ -228,7 +233,7 @@ function transposeRow(row, delta, keyContext) {
         ...token,
         chord: {
           ...token.chord,
-          display: transposeChord(token.chord, delta, keyContext),
+          display: formatChordLabel(token.chord, delta, keyContext),
         },
       })),
     };

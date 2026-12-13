@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronIcon, TrashIcon } from "./Icons.jsx";
+import { formatChordLabel } from "./music.js";
 import {
+  chordSymbol,
+  chordWithEdit,
   EMPTY_PERSONALIZATION,
   readSongPersonalization,
   SONG_NOTE_MAX_LENGTH,
@@ -34,6 +37,7 @@ export function useSongPersonalization(path) {
   function update(change) {
     const previous = current.unsaved ? current.value : readLocalSong(path);
     const value = change(previous);
+    if (value === previous && !current.unsaved) return;
     try {
       writeSongPersonalization(window.localStorage, path, value);
       setSession({ path, value, unsaved: false });
@@ -66,13 +70,20 @@ export function SongNote({ value, onChange, onFocus }) {
   );
 }
 
-export function ChordEditor({ target, options, onClose }) {
+export function ChordEditor({ target, options, transpose, onClose }) {
   const headingId = useId();
   const selectId = useId();
+  const annotationId = useId();
   const dialogRef = useRef(null);
   const selectRef = useRef(null);
   const resultRef = useRef(undefined);
-  const [selected, setSelected] = useState("");
+  const currentSymbol = chordSymbol(target.chord);
+  const currentAnnotation = target.chord.annotation ?? "";
+  const [selected, setSelected] = useState(currentSymbol);
+  const [annotation, setAnnotation] = useState(currentAnnotation);
+  const trimmedAnnotation = annotation.trim();
+  const changed = selected !== currentSymbol || trimmedAnnotation !== currentAnnotation;
+  const preview = formatChordLabel(chordWithEdit(target.chord, selected, trimmedAnnotation), transpose, target.key);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -85,8 +96,16 @@ export function ChordEditor({ target, options, onClose }) {
   }, [target]);
 
   function close(result) {
+    const dialog = dialogRef.current;
+    if (!dialog.open || dialog.classList.contains("is-closing")) return;
     resultRef.current = result;
-    dialogRef.current.close();
+    dialog.classList.add("is-closing");
+    const exit = dialog.getAnimations?.().find((animation) => animation.transitionProperty === "opacity");
+    function finish() {
+      if (dialog.isConnected && dialog.open) dialog.close();
+    }
+    if (exit) exit.finished.then(finish, finish);
+    else finish();
   }
 
   return (
@@ -94,24 +113,44 @@ export function ChordEditor({ target, options, onClose }) {
       ref={dialogRef}
       className="chord-editor"
       aria-labelledby={headingId}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       onClose={() => onClose(resultRef.current)}
     >
-      <form className="chord-editor-form" onSubmit={(event) => { event.preventDefault(); if (selected) close(selected); }}>
+      <form className="chord-editor-form" onSubmit={(event) => {
+        event.preventDefault();
+        if (changed) close({ symbol: selected, annotation: trimmedAnnotation });
+      }}>
         <header className="chord-editor-heading">
           <h2 id={headingId}>Modifica accordo</h2>
-          <span className="chord-editor-current">{target.chord.display}</span>
         </header>
         <div className="chord-editor-field">
           <label htmlFor={selectId}>Sostituisci con</label>
           <div className="chord-editor-picker">
             <select ref={selectRef} id={selectId} name="chord" value={selected} onChange={(event) => setSelected(event.target.value)}>
-              <option value="" disabled>Scegli un accordo</option>
               {options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
             </select>
             <ChevronIcon />
           </div>
         </div>
-        <button type="submit" className="chord-editor-save" disabled={!selected}>Salva</button>
+        <div className="chord-editor-field">
+          <label htmlFor={annotationId}>Nota sull’accordo</label>
+          <input
+            id={annotationId}
+            name="annotation"
+            type="text"
+            placeholder="Es. x2"
+            value={annotation}
+            onChange={(event) => setAnnotation(event.target.value)}
+          />
+        </div>
+        <p className="chord-editor-preview">
+          <span>Anteprima</span>
+          <strong>{preview}</strong>
+        </p>
+        <button type="submit" className="chord-editor-save" disabled={!changed}>Salva</button>
         <div className="chord-editor-actions">
           <button type="button" className="chord-editor-remove" onClick={() => close(null)}><TrashIcon />Rimuovi accordo</button>
           <button type="button" className="chord-editor-cancel" onClick={() => close()}>Annulla</button>

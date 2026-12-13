@@ -59,53 +59,90 @@ function wrapText(value, maxColumns) {
   return lines.length ? lines : [""];
 }
 
+function wrapChordLabel(value, maxColumns) {
+  const characters = Array.from(value);
+  const lines = [];
+  let start = 0;
+  while (start + maxColumns < characters.length) {
+    let end = start + maxColumns;
+    if (characters[end] !== " ") {
+      const lastSpace = characters.slice(start, end).lastIndexOf(" ");
+      if (lastSpace > 0) end = start + lastSpace;
+    }
+    lines.push(characters.slice(start, end).join(""));
+    start = end;
+    while (characters[start] === " ") start += 1;
+  }
+  lines.push(characters.slice(start).join(""));
+  return lines;
+}
+
 function splitPairSegment(segment, maxColumns) {
   const chord = segment.chord?.display || "";
-  const width = Math.max(chord.length, segment.text.length, 1) + (chord ? 1 : 0);
-  if (width <= maxColumns) return [{ chord, text: segment.text, width }];
-  const chunks = splitHard(segment.text, maxColumns);
-  return chunks.map((text, index) => ({
-    chord: index === 0 ? chord : "",
-    text,
-    width: Math.max(index === 0 ? chord.length : 0, text.length, 1) + (index === 0 && chord ? 1 : 0),
-  }));
+  const gap = chord && maxColumns > 1 ? 1 : 0;
+  const firstLineColumns = maxColumns - gap;
+  const chordLines = wrapChordLabel(chord, firstLineColumns);
+  const lastChordLine = chordLines.pop();
+  const lyric = Array.from(segment.text);
+  const firstText = lyric.slice(0, firstLineColumns).join("");
+  const width = Math.max(Array.from(lastChordLine).length, Array.from(firstText).length, 1) + gap;
+  const segments = [{ chord: lastChordLine, text: firstText, width }];
+  if (lyric.length > firstLineColumns) {
+    for (const text of splitHard(lyric.slice(firstLineColumns).join(""), maxColumns)) {
+      segments.push({ chord: "", text, width: Array.from(text).length });
+    }
+  }
+  return { chordLines, segments };
 }
 
 function wrapPair(row, maxColumns) {
   const lines = [];
   let current = [];
   let used = 0;
-  const segments = row.segments.flatMap((segment) => splitPairSegment(segment, maxColumns));
-  for (const segment of segments) {
-    if (current.length && used + segment.width > maxColumns) {
-      lines.push(current);
-      current = [];
-      used = 0;
-    }
-    current.push(segment);
-    used += segment.width;
+  function flush() {
+    if (current.length) lines.push({ kind: "pair", height: 24, segments: current });
+    current = [];
+    used = 0;
   }
-  if (current.length) lines.push(current);
-  return lines.map((segmentsForLine) => ({ kind: "pair", height: 24, segments: segmentsForLine }));
+  for (const sourceSegment of row.segments) {
+    const { chordLines, segments } = splitPairSegment(sourceSegment, maxColumns);
+    if (chordLines.length) {
+      flush();
+      for (const line of chordLines) lines.push({ kind: "chords", height: 15, chords: [line] });
+    }
+    for (const segment of segments) {
+      if (used + segment.width > maxColumns) flush();
+      current.push(segment);
+      used += segment.width;
+    }
+  }
+  flush();
+  return lines;
 }
 
 function wrapChords(row, maxColumns) {
   const lines = [];
   let current = [];
   let used = 0;
-  for (const token of row.tokens) {
-    const chord = token.chord.display;
-    const width = chord.length + (current.length ? 2 : 0);
-    if (current.length && used + width > maxColumns) {
-      lines.push(current);
-      current = [];
-      used = 0;
-    }
-    current.push(chord);
-    used += chord.length + (current.length > 1 ? 2 : 0);
+  function flush() {
+    if (current.length) lines.push({ kind: "chords", height: 15, chords: current });
+    current = [];
+    used = 0;
   }
-  if (current.length) lines.push(current);
-  return lines.map((chords) => ({ kind: "chords", height: 15, chords }));
+  for (const token of row.tokens) {
+    const chordLines = wrapChordLabel(token.chord.display, maxColumns);
+    const chord = chordLines.pop();
+    if (chordLines.length) {
+      flush();
+      for (const line of chordLines) lines.push({ kind: "chords", height: 15, chords: [line] });
+    }
+    const width = Array.from(chord).length;
+    if (used + width + (current.length ? 2 : 0) > maxColumns) flush();
+    used += width + (current.length ? 2 : 0);
+    current.push(chord);
+  }
+  flush();
+  return lines;
 }
 
 function layoutRows(song, maxColumns) {

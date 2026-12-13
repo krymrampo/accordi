@@ -4,7 +4,7 @@ export const SONG_NOTE_MAX_LENGTH = 240;
 export const EMPTY_PERSONALIZATION = { note: "", revisions: {} };
 
 const COMMON_ROOTS = ["DO", "DO#", "RE", "MIb", "MI", "FA", "FA#", "SOL", "LAb", "LA", "SIb", "SI"];
-const COMMON_CHORDS = ["", "m", "7"].flatMap((quality) => COMMON_ROOTS.map((root) => `${root}${quality}`));
+const COMMON_CHORDS = ["", "m", "7", "7+"].flatMap((quality) => COMMON_ROOTS.map((root) => `${root}${quality}`));
 const CHORD_COLLATOR = new Intl.Collator("it", { numeric: true });
 
 export function songPersonalizationKey(path) {
@@ -74,7 +74,21 @@ export function chordSymbol(chord) {
   return chord.original.slice(chord.leading.length, chord.original.length - ending.length);
 }
 
-export function chordOptions(song, transpose, key) {
+export function chordWithEdit(chord, symbol, annotation) {
+  if (typeof symbol !== "string") return null;
+  const replacement = parseChord(`${chord.leading}${symbol}${outerChordEnding(chord)}`);
+  return replacement && (typeof annotation === "string" && annotation
+    ? { ...replacement, annotation }
+    : replacement);
+}
+
+export function sameChordEdit(first, second) {
+  if (first === second) return true;
+  return Boolean(first && second && typeof first === "object" && typeof second === "object"
+    && first.symbol === second.symbol && first.annotation === second.annotation);
+}
+
+export function chordOptions(song, transpose, key, currentSymbol) {
   const songChords = new Set();
   for (const block of song.musicBlocks) {
     for (const section of block.sections) {
@@ -87,7 +101,7 @@ export function chordOptions(song, transpose, key) {
   }
 
   const options = new Map();
-  for (const value of [...songChords, ...COMMON_CHORDS]) {
+  for (const value of [currentSymbol, ...songChords, ...COMMON_CHORDS]) {
     const chord = parseChord(value);
     if (!chord) continue;
     const label = transposeChord(chord, transpose, key);
@@ -104,11 +118,11 @@ function editRow(row, edits, block, section, rowIndex) {
   const edited = slots.map((slot, index) => {
     const position = chordPosition(block, section, rowIndex, index);
     if (!slot.chord || !Object.hasOwn(edits, position)) return slot;
-    const replacement = edits[position];
-    const chord = replacement === null
+    const edit = edits[position];
+    const chord = edit === null
       ? null
-      : parseChord(`${slot.chord.leading}${replacement}${outerChordEnding(slot.chord)}`);
-    if (replacement !== null && !chord) return slot;
+      : chordWithEdit(slot.chord, typeof edit === "string" ? edit : edit?.symbol, edit?.annotation);
+    if (edit !== null && !chord) return slot;
     changed = true;
     return { ...slot, chord };
   });
