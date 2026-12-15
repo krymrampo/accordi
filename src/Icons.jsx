@@ -76,3 +76,7 @@ export function ZoomOutIcon() {
   return <Icon size={18}><circle cx="11" cy="11" r="7" /><path d="m21 21-4.35-4.35M8 11h6" /></Icon>;
 }
 
+
+export function ShareIcon() {
+  return <Icon size={18}><path d="M12 16V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></Icon>;
+}

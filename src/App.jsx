@@ -12,6 +12,7 @@ import {
   ReaderIcon,
   ResetIcon,
   SearchIcon,
+  ShareIcon,
   SunIcon,
   TrashIcon,
 } from "./Icons.jsx";
@@ -32,6 +33,7 @@ import {
 } from "./savedPages.js";
 import { extractSearchResults, getSearchTerm, searchSavedPages } from "./searchResults.js";
 import { fetchPage, readCachedPage } from "./pageCache.js";
+import { createSongShareUrl, readSongShare, sheetFingerprint } from "./songShare.js";
 import { applyChordEdits, chordOptions, chordSymbol, musicRevision, originalChordAt, sameChordEdit, updateChordEdit } from "./songPersonalization.js";
 
 
@@ -401,6 +403,10 @@ export function App() {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [editingChord, setEditingChord] = useState(null);
   const [chordUndo, setChordUndo] = useState(null);
+  const [shareStatus, setShareStatus] = useState("");
+  const [shareLink, setShareLink] = useState("");
+  const [incomingShare, setIncomingShare] = useState(null);
+  const processedShare = useRef("");
   const headerRef = useRef(null);
   const [theme, setTheme] = useState(() => {
     try {
@@ -721,6 +727,58 @@ export function App() {
     navigate(`/?s=${encodeURIComponent(rawTerm.trim())}`);
   }
 
+  useEffect(() => {
+    if (!sourceSong || !window.location.hash.startsWith("#brano=")) return;
+    const hash = window.location.hash;
+    if (processedShare.current === hash) return;
+    processedShare.current = hash;
+    const shared = readSongShare(hash);
+    if (!shared) {
+      setShareStatus("Il link condiviso non è valido.");
+    } else if (shared.fingerprint !== sheetFingerprint(revision)) {
+      setShareStatus("Questa versione del brano è diversa da quella condivisa: gli accordi non sono stati importati.");
+    } else {
+      const existing = personalization.value;
+      if (existing.note || Object.keys(existing.revisions).length) {
+        setIncomingShare(shared);
+      } else {
+        applySharedSong(shared);
+      }
+    }
+  }, [sourceSong, revision]);
+
+  function applySharedSong(shared) {
+    personalization.update(() => ({ note: shared.note, revisions: { [revision]: shared.edits } }));
+    setTranspose(shared.transpose);
+    setSavedPages(updateSavedPagePreferences(window.localStorage, path, { transpose: shared.transpose }));
+    setIncomingShare(null);
+    setShareStatus("Brano condiviso importato su questo dispositivo.");
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
+    invalidatePdf();
+  }
+
+  async function shareSong() {
+    setShareLink("");
+    const url = createSongShareUrl(window.location.origin, path, revision, edits, note, transpose);
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: displaySongTitle(sourceSong.title), url });
+        setShareStatus("");
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setShareStatus("Link copiato: invialo a chi vuoi.");
+      } else {
+        setShareStatus("Copia il link qui sotto e invialo a chi vuoi.");
+        setShareLink(url);
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        setShareStatus("Copia il link qui sotto e invialo a chi vuoi.");
+        setShareLink(url);
+      }
+    }
+  }
+
   function changeTranspose(nextValue) {
     const normalized = Math.max(TRANSPOSE_MIN, Math.min(TRANSPOSE_MAX, nextValue));
     setTranspose(normalized);
@@ -1028,6 +1086,7 @@ export function App() {
                   <button className="toolbar-action font-reset" disabled={readerFontSize === READER_FONT_DEFAULT} onClick={() => changeReaderFontSize(READER_FONT_DEFAULT)} aria-label="Reimposta dimensione testo al 100%">100%</button>
                 </div>
                 <div className="toolbar-group toolbar-export">
+                  <button className="toolbar-action" onClick={shareSong} title="Condividi brano"><ShareIcon /><span>Condividi</span></button>
                   <button className="toolbar-action" onClick={() => window.print()} title="Stampa brano"><PrintIcon /><span>Stampa</span></button>
                   <button className="toolbar-action pdf-button" disabled={pdfState.status === "preparing"} onClick={handlePdf}>
                     <DownloadIcon /><span>{pdfState.status === "preparing" ? "Creo PDF…" : pdfState.status === "ready" ? "Salva PDF" : "PDF"}</span>
@@ -1036,6 +1095,12 @@ export function App() {
               </div>
             ) : null}
 
+            {isChordPage && (shareStatus || incomingShare) ? (
+              <div className="pdf-status" role="status">
+                {incomingShare ? <><span>Questo brano ha già modifiche su questo dispositivo. Vuoi sostituirle con quelle condivise?</span> <button type="button" onClick={() => applySharedSong(incomingShare)}>Importa accordi</button> <button type="button" onClick={() => { setIncomingShare(null); window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`); }}>Mantieni i miei</button></> : shareStatus}
+                {shareLink ? <input aria-label="Link da condividere" readOnly value={shareLink} onFocus={(event) => event.target.select()} style={{ display: "block", width: "100%" }} /> : null}
+              </div>
+            ) : null}
             {isChordPage && (pdfState.message || pdfState.error) ? (
               <p className={`pdf-status${pdfState.error ? " is-error" : ""}`} role="status">{pdfState.error || pdfState.message}</p>
             ) : null}
